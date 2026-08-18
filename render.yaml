@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: sala-de-tela
+    runtime: node
+    plan: free            # troque para "starter" (US$7/mês) para ficar sempre no ar
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: NODE_VERSION
+        value: "20"

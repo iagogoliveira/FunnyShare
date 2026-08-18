@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sala de Tela — compartilhamento ao vivo</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- ENTRADA -->
+  <section id="lobby" class="lobby">
+    <div class="lobby-grid" aria-hidden="true"></div>
+    <div class="lobby-card">
+      <div class="brand">
+        <span class="live-dot"></span>
+        <span class="brand-name">SALA DE TELA</span>
+      </div>
+      <h1 class="lobby-title">Um mural de telas<br />ao vivo, para o seu grupo.</h1>
+      <p class="lobby-sub">Todo mundo na mesma sala pode transmitir a própria tela. As imagens vão direto de um navegador ao outro.</p>
+
+      <form id="join-form" class="join-form" autocomplete="off">
+        <label class="field">
+          <span class="field-label">Seu nome</span>
+          <input id="name-input" type="text" placeholder="ex: Marina" maxlength="40" required />
+        </label>
+        <label class="field">
+          <span class="field-label">Código da sala</span>
+          <div class="room-row">
+            <input id="room-input" type="text" placeholder="ex: reuniao-42" maxlength="30" required />
+            <button type="button" id="dice-btn" class="dice-btn" title="Gerar código aleatório">⟳</button>
+          </div>
+        </label>
+        <button type="submit" class="enter-btn">Entrar na sala</button>
+      </form>
+      <p class="hint">Compartilhe o código com quem você quer que entre. Mesmo código = mesma sala.</p>
+    </div>
+  </section>
+
+  <!-- SALA -->
+  <section id="stage" class="stage" hidden>
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="live-dot"></span>
+        <span class="topbar-room">sala:&nbsp;<code id="room-code">—</code></span>
+      </div>
+      <div class="topbar-right">
+        <span id="people-count" class="people-count">1 na sala</span>
+        <button id="chat-toggle" class="ghost-btn">
+          Chat <span id="chat-unread" class="chat-unread" hidden>0</span>
+        </button>
+        <button id="copy-btn" class="ghost-btn">Copiar convite</button>
+        <button id="leave-btn" class="leave-btn">Sair</button>
+      </div>
+    </header>
+
+    <div class="stage-body">
+      <main id="wall" class="wall">
+        <!-- tiles injetadas aqui -->
+      </main>
+
+      <aside id="chat" class="chat">
+        <div class="chat-head">
+          <span>Chat da sala</span>
+          <button id="chat-close" class="chat-close" aria-label="Fechar chat">✕</button>
+        </div>
+        <div id="chat-messages" class="chat-messages"></div>
+        <form id="chat-form" class="chat-form" autocomplete="off">
+          <input id="chat-input" type="text" placeholder="Escreva uma mensagem…" maxlength="1000" />
+          <button type="submit" class="chat-send">Enviar</button>
+        </form>
+      </aside>
+    </div>
+
+    <footer class="controls">
+      <button id="share-btn" class="share-btn">
+        <span class="share-icon">▢</span>
+        <span id="share-label">Compartilhar minha tela</span>
+      </button>
+      <button id="mic-btn" class="mic-btn" hidden>
+        <span id="mic-icon">🔊</span>
+        <span id="mic-label">Áudio ligado</span>
+      </button>
+      <button id="voice-btn" class="voice-btn">🎙️ Entrar no áudio</button>
+      <button id="voice-mute" class="mic-btn" hidden>🔊 Microfone ligado</button>
+      <span id="status" class="status-line">Conectado. Ninguém está transmitindo ainda.</span>
+    </footer>
+  </section>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="client.js"></script>
+</body>
+</html>
