@@ -7,6 +7,15 @@ const ICE = {
   ],
 };
 
+// Perfis de qualidade da transmissão. "motion" prioriza fluidez (filmes/jogos),
+// "detail" prioriza nitidez (texto), "balanced" fica no meio.
+const QUALITY = {
+  motion:   { hint: "motion", degradation: "maintain-framerate",  maxFramerate: 60, maxBitrate: 8_000_000 },
+  balanced: { hint: "",       degradation: "balanced",            maxFramerate: 30, maxBitrate: 4_000_000 },
+  detail:   { hint: "detail", degradation: "maintain-resolution", maxFramerate: 15, maxBitrate: 2_500_000 },
+};
+let shareMode = "balanced";
+
 // --- estado ---
 let ws = null;
 let selfId = null;
@@ -77,6 +86,15 @@ $("copy-btn").addEventListener("click", () => {
 shareBtn.addEventListener("click", () => {
   if (localStream) stopSharing();
   else startSharing();
+});
+
+$("quality-select").addEventListener("change", (e) => {
+  shareMode = e.target.value;
+  applyQuality();
+  if (localStream) {
+    const label = { motion: "fluidez (filmes/jogos)", balanced: "equilíbrio", detail: "nitidez (texto)" }[shareMode];
+    toast(`Qualidade: ${label}.`);
+  }
 });
 
 // --- chat ---
@@ -327,8 +345,37 @@ function ensurePeer(peerId, name) {
 function addScreenTracksToPeer(state) {
   if (!localStream) return;
   localStream.getTracks().forEach((t) => {
-    state.screenSenders.push(state.pc.addTrack(t, localStream));
+    const sender = state.pc.addTrack(t, localStream);
+    state.screenSenders.push(sender);
+    if (t.kind === "video") applyEncoding(sender);
   });
+}
+
+// Ajusta o encoder de uma faixa de vídeo conforme o perfil escolhido.
+async function applyEncoding(sender) {
+  if (!sender || !sender.track || sender.track.kind !== "video") return;
+  const q = QUALITY[shareMode];
+  try {
+    const params = sender.getParameters();
+    if (!params.encodings || !params.encodings.length) params.encodings = [{}];
+    params.encodings[0].maxFramerate = q.maxFramerate;
+    params.encodings[0].maxBitrate = q.maxBitrate;
+    if ("degradationPreference" in params) params.degradationPreference = q.degradation;
+    await sender.setParameters(params);
+  } catch {
+    // alguns navegadores restringem certos campos; ignora sem quebrar
+  }
+}
+
+// Aplica o perfil atual à captura local e a todos os envios.
+function applyQuality() {
+  if (localStream) {
+    const vt = localStream.getVideoTracks()[0];
+    if (vt && "contentHint" in vt) vt.contentHint = QUALITY[shareMode].hint;
+  }
+  for (const state of peers.values()) {
+    state.screenSenders.forEach(applyEncoding);
+  }
 }
 
 function removeScreenTracksFromPeer(state) {
@@ -400,15 +447,19 @@ function removePeer(peerId) {
 async function startSharing() {
   try {
     localStream = await navigator.mediaDevices.getDisplayMedia({
-      video: { frameRate: 30 },
+      video: { frameRate: { ideal: 60 } },
       audio: true,
     });
   } catch {
     return; // usuário cancelou
   }
 
+  // aplica o perfil de qualidade (contentHint) à faixa de tela
+  const vt = localStream.getVideoTracks()[0];
+  if (vt && "contentHint" in vt) vt.contentHint = QUALITY[shareMode].hint;
+
   // se o usuário parar pela barra do navegador
-  localStream.getVideoTracks()[0].addEventListener("ended", stopSharing);
+  vt.addEventListener("ended", stopSharing);
 
   // adiciona faixas de tela a todas as conexões -> dispara renegociação
   for (const state of peers.values()) addScreenTracksToPeer(state);
