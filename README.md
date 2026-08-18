@@ -43,6 +43,27 @@ sem alterações.
 > fechar sem um servidor **TURN**. Se precisar disso, dá para adicionar um
 > servidor TURN na lista `ICE` em `public/client.js`.
 
+## Segurança
+
+O servidor já inclui várias proteções básicas:
+
+- **Cabeçalhos de segurança**: Content-Security-Policy, X-Frame-Options: DENY
+  (anti-clickjacking), HSTS, nosniff e Referrer-Policy: no-referrer.
+- **Só aceita WebSocket da mesma origem** (bloqueia páginas de terceiros e bots).
+- **Rate limiting**: conexões por IP, joins por conexão e mensagens por segundo,
+  além de um limite de requisições HTTP por IP.
+- **maxPayload de 1 MB** e heartbeat ping/pong para derrubar conexões mortas.
+- **Não serve arquivos sensíveis** (server.js, package.json, etc.), mesmo se os
+  arquivos estiverem soltos na raiz.
+- **Código de sala com alta entropia** (8 caracteres aleatórios) e link de convite
+  no fragmento `#` da URL (não vaza por Referer/logs).
+
+Ainda assim, o controle de acesso é só o código da sala. Para conteúdo sensível ou
+salas com estranhos, o próximo passo recomendado é **senha por sala** e um **servidor
+TURN** (que também melhora a conexão em redes restritas). O código de voz/tela usa
+STUN público do Google, então o IP dos participantes é visível entre si — o normal
+em WebRTC P2P, mas vale saber.
+
 ## Arquivos
 
 - `server.js` — servidor Express + sinalização por WebSocket (organiza as salas).

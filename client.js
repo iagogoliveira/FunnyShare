@@ -55,14 +55,24 @@ let selectedSpkId = null;
 const supportsSinkId =
   typeof HTMLMediaElement !== "undefined" && "setSinkId" in HTMLMediaElement.prototype;
 
-// prefill room from URL (?room=xxxx)
-const urlRoom = new URLSearchParams(location.search).get("room");
+// prefill room from URL (#room=... preferido; ?room=... por compatibilidade)
+const hashParams = new URLSearchParams(location.hash.replace(/^#/, ""));
+const queryParams = new URLSearchParams(location.search);
+const urlRoom = hashParams.get("room") || queryParams.get("room");
 if (urlRoom) $("room-input").value = urlRoom;
 
+// (5) Código de sala com alta entropia: 8 chars base32 (~40 bits), sem caracteres ambíguos.
+function randomCode(len = 8) {
+  const alphabet = "23456789abcdefghjkmnpqrstuvwxyz";
+  const bytes = new Uint8Array(len);
+  crypto.getRandomValues(bytes);
+  let out = "";
+  for (const b of bytes) out += alphabet[b % alphabet.length];
+  return out;
+}
+
 $("dice-btn").addEventListener("click", () => {
-  const words = ["azul", "vento", "lince", "brasa", "orbe", "faro", "eco", "nova", "grao", "iris"];
-  const w = words[Math.floor(Math.random() * words.length)];
-  $("room-input").value = `${w}-${Math.floor(100 + Math.random() * 900)}`;
+  $("room-input").value = randomCode(8);
 });
 
 $("join-form").addEventListener("submit", (e) => {
@@ -76,7 +86,7 @@ $("join-form").addEventListener("submit", (e) => {
 $("leave-btn").addEventListener("click", () => location.reload());
 
 $("copy-btn").addEventListener("click", () => {
-  const url = `${location.origin}${location.pathname}?room=${encodeURIComponent(roomId)}`;
+  const url = `${location.origin}${location.pathname}#room=${encodeURIComponent(roomId)}`;
   navigator.clipboard.writeText(url).then(
     () => toast("Link de convite copiado."),
     () => toast("Não consegui copiar. Copie o código: " + roomId)
