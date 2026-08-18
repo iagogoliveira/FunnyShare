@@ -15,13 +15,17 @@ let roomId = "";
 let localStream = null;
 let micStream = null;
 let voiceOn = false;
-const peers = new Map(); // peerId -> { pc, name, polite, makingOffer, ignoreOffer, screenSenders, micSender, inboundStream }
+const peers = new Map(); // peerId -> { pc, name, polite, makingOffer, ignoreOffer, screenSenders, micSender, streams }
 
 // --- elementos ---
 const $ = (id) => document.getElementById(id);
 const lobby = $("lobby");
 const stage = $("stage");
 const wall = $("wall");
+const spotlight = $("spotlight");
+const spotlightMain = $("spotlight-main");
+const spotlightStrip = $("spotlight-strip");
+let focusedId = null;
 const shareBtn = $("share-btn");
 const shareLabel = $("share-label");
 const statusLine = $("status");
@@ -181,7 +185,7 @@ function ensurePeer(peerId, name) {
     ignoreOffer: false,
     screenSenders: [],
     micSender: null,
-    inboundStream: new MediaStream(),
+    streams: new Map(), // streamId -> MediaStream (recebidos)
   };
   peers.set(peerId, state);
 
@@ -201,16 +205,16 @@ function ensurePeer(peerId, name) {
     if (candidate) signal(peerId, { type: "ice-candidate", candidate });
   };
 
-  // Acumula as faixas que chegam (tela e/ou voz) num stream único por pessoa.
-  pc.ontrack = ({ track }) => {
-    state.inboundStream.addTrack(track);
+  // Registra os streams que chegam. A voz vem num stream só de áudio;
+  // a tela vem num stream com vídeo (e talvez áudio da transmissão junto).
+  pc.ontrack = ({ track, streams }) => {
+    const stream = streams && streams[0];
+    if (!stream) return;
+    registerInboundStream(peerId, stream);
     const refresh = () => updateTileMedia(peerId);
     track.addEventListener("unmute", refresh);
     track.addEventListener("mute", refresh);
-    track.addEventListener("ended", () => {
-      try { state.inboundStream.removeTrack(track); } catch {}
-      refresh();
-    });
+    track.addEventListener("ended", refresh);
     refresh();
   };
 
@@ -294,6 +298,8 @@ function removePeer(peerId) {
   }
   const tile = document.querySelector(`[data-tile="${peerId}"]`);
   if (tile) tile.remove();
+  if (focusedId === peerId) focusedId = null;
+  relayout();
 }
 
 // --- compartilhamento de tela ---
@@ -506,49 +512,108 @@ function addTile(id, name, isSelf) {
       ${isSelf ? "Sua tela aparece aqui quando você compartilha" : "Aguardando transmissão"}
     </div>
     <video autoplay playsinline ${isSelf ? "muted" : ""} hidden></video>
+    ${isSelf ? "" : '<audio class="voice-sink" autoplay hidden></audio>'}
+    <div class="tile-top">
+      <div class="live-badge">● AO VIVO</div>
+      <button class="focus-btn" title="Centralizar tela">⛶</button>
+    </div>
     <div class="tile-label">
       <span>${escapeHtml(name)}</span>
       ${isSelf ? '<span class="you">· você</span>' : ""}
     </div>
-    <div class="live-badge">● AO VIVO</div>
     <div class="voice-badge">🎙️ no áudio</div>
     ${isSelf ? "" : `
-    <div class="tile-audio" hidden>
-      <button class="vol-mute" title="Silenciar / ativar">🔊</button>
-      <input class="vol-slider" type="range" min="0" max="100" value="100" title="Volume" />
+    <div class="tile-audio">
+      <button class="mute-btn mute-voice" title="Silenciar a voz desta pessoa" hidden>🎙️ Voz</button>
+      <button class="mute-btn mute-screen" title="Silenciar o áudio da transmissão" hidden>🔊 Transmissão</button>
     </div>`}
   `;
   wall.appendChild(tile);
-
-  if (!isSelf) wireTileAudio(tile);
+  wireTile(tile, id, isSelf);
+  relayout();
 }
 
-// controle de volume/mudo para a tela de outra pessoa (quem assiste)
-function wireTileAudio(tile) {
+function wireTile(tile, id, isSelf) {
+  const focusBtn = tile.querySelector(".focus-btn");
+  focusBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    toggleFocus(id);
+  });
+
+  if (isSelf) return;
+
   const video = tile.querySelector("video");
-  const muteBtn = tile.querySelector(".vol-mute");
-  const slider = tile.querySelector(".vol-slider");
-  if (!video || !muteBtn || !slider) return;
+  const audio = tile.querySelector("audio.voice-sink");
+  const muteVoice = tile.querySelector(".mute-voice");
+  const muteScreen = tile.querySelector(".mute-screen");
 
-  slider.addEventListener("input", () => {
-    const v = slider.value / 100;
-    video.volume = v;
-    video.muted = v === 0;
-    muteBtn.textContent = video.muted ? "🔇" : "🔊";
+  muteVoice.addEventListener("click", () => {
+    audio.muted = !audio.muted;
+    muteVoice.classList.toggle("off", audio.muted);
+    muteVoice.innerHTML = audio.muted ? "🔇 Voz" : "🎙️ Voz";
   });
 
-  muteBtn.addEventListener("click", () => {
+  muteScreen.addEventListener("click", () => {
     video.muted = !video.muted;
-    muteBtn.textContent = video.muted ? "🔇" : "🔊";
-    if (!video.muted && Number(slider.value) === 0) {
-      slider.value = 100;
-      video.volume = 1;
-    }
+    muteScreen.classList.toggle("off", video.muted);
+    muteScreen.innerHTML = video.muted ? "🔇 Transmissão" : "🔊 Transmissão";
   });
 }
 
-// Atualiza uma tela de outra pessoa com base nas faixas que chegaram:
-// mostra vídeo se houver tela; mantém o avatar + indicador de voz se for só áudio.
+// --- modo foco (centralizar uma tela) ---
+function toggleFocus(id) {
+  focusedId = focusedId === id ? null : id;
+  relayout();
+}
+
+function relayout() {
+  const tiles = [...document.querySelectorAll("[data-tile]")];
+  const hasFocus = focusedId && document.querySelector(`[data-tile="${focusedId}"]`);
+
+  if (hasFocus) {
+    wall.hidden = true;
+    spotlight.hidden = false;
+    tiles.forEach((t) => {
+      const focused = t.dataset.tile === focusedId;
+      t.classList.toggle("focused", focused);
+      t.classList.toggle("thumb", !focused);
+      const btn = t.querySelector(".focus-btn");
+      if (btn) {
+        btn.textContent = focused ? "🡼" : "⛶";
+        btn.title = focused ? "Voltar à grade" : "Centralizar tela";
+      }
+      (focused ? spotlightMain : spotlightStrip).appendChild(t);
+    });
+  } else {
+    focusedId = null;
+    spotlight.hidden = true;
+    wall.hidden = false;
+    tiles.forEach((t) => {
+      t.classList.remove("focused", "thumb");
+      const btn = t.querySelector(".focus-btn");
+      if (btn) {
+        btn.textContent = "⛶";
+        btn.title = "Centralizar tela";
+      }
+      wall.appendChild(t);
+    });
+  }
+}
+
+// Guarda um stream recebido e revê a exibição da tela dessa pessoa.
+function registerInboundStream(peerId, stream) {
+  const state = peers.get(peerId);
+  if (!state) return;
+  if (!state.streams.has(stream.id)) {
+    state.streams.set(stream.id, stream);
+    stream.addEventListener("addtrack", () => updateTileMedia(peerId));
+    stream.addEventListener("removetrack", () => updateTileMedia(peerId));
+  }
+  updateTileMedia(peerId);
+}
+
+// Separa tela (stream com vídeo) de voz (stream só de áudio) e liga cada
+// uma no seu próprio elemento, para poder silenciar as duas de forma independente.
 function updateTileMedia(peerId) {
   const state = peers.get(peerId);
   if (!state) return;
@@ -556,24 +621,33 @@ function updateTileMedia(peerId) {
   if (!tile) return;
 
   const video = tile.querySelector("video");
+  const audio = tile.querySelector("audio.voice-sink");
   const empty = tile.querySelector(".tile-empty");
-  const ctrl = tile.querySelector(".tile-audio");
-
-  if (video.srcObject !== state.inboundStream) {
-    video.srcObject = state.inboundStream;
-  }
+  const muteVoice = tile.querySelector(".mute-voice");
+  const muteScreen = tile.querySelector(".mute-screen");
 
   const live = (t) => t.readyState === "live" && !t.muted;
-  const hasVideo = state.inboundStream.getVideoTracks().some(live);
-  const hasAudio = state.inboundStream.getAudioTracks().some(live);
+  let screenStream = null;
+  let voiceStream = null;
+  for (const s of state.streams.values()) {
+    if (s.getVideoTracks().some(live)) screenStream = s;
+    else if (s.getAudioTracks().some(live)) voiceStream = s;
+  }
 
-  empty.style.display = hasVideo ? "none" : "";
-  // mantém o <video> renderizado se houver qualquer faixa viva (áudio precisa dele tocando);
-  // quando é só voz, o quadro fica preto atrás do avatar e o som continua.
-  video.hidden = !(hasVideo || hasAudio);
-  setTileLive(peerId, hasVideo);
-  if (ctrl) ctrl.hidden = !hasAudio;
-  tile.classList.toggle("has-voice", hasAudio);
+  const hasScreenVideo = !!screenStream;
+  const hasScreenAudio = !!screenStream && screenStream.getAudioTracks().some(live);
+  const hasVoice = !!voiceStream;
+
+  if (video.srcObject !== (screenStream || null)) video.srcObject = screenStream || null;
+  if (audio && audio.srcObject !== (voiceStream || null)) audio.srcObject = voiceStream || null;
+
+  video.hidden = !hasScreenVideo;
+  empty.style.display = hasScreenVideo ? "none" : "";
+  setTileLive(peerId, hasScreenVideo);
+  tile.classList.toggle("has-voice", hasVoice);
+
+  if (muteScreen) muteScreen.hidden = !hasScreenAudio;
+  if (muteVoice) muteVoice.hidden = !hasVoice;
 }
 
 function attachStream(id, stream, isSelf) {

@@ -220,6 +220,12 @@ input[type="text"]:focus {
   min-height: 0;
 }
 
+.screens {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
+
 /* video wall */
 .wall {
   flex: 1;
@@ -229,6 +235,34 @@ input[type="text"]:focus {
   overflow: auto;
   grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
   align-content: start;
+}
+
+/* modo foco: uma tela grande + faixa de miniaturas */
+.spotlight {
+  flex: 1;
+  display: flex;
+  gap: 14px;
+  padding: 18px;
+  min-height: 0;
+}
+.spotlight-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
+.spotlight-main .tile {
+  flex: 1;
+  aspect-ratio: auto;
+}
+.spotlight-strip {
+  flex: 0 0 210px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+}
+.spotlight-strip .tile {
+  flex: 0 0 auto;
 }
 
 /* ---------- chat ---------- */
@@ -410,8 +444,6 @@ input[type="text"]:focus {
 .tile-label .you { color: var(--teal); }
 
 .live-badge {
-  position: absolute;
-  right: 10px; top: 10px;
   display: none;
   align-items: center; gap: 6px;
   background: rgba(255, 77, 77, 0.16);
@@ -512,33 +544,55 @@ input[type="text"]:focus {
 
 .status-line { color: var(--muted); font-size: 13px; }
 
-/* controle de volume por tela (quem assiste) */
+/* controles no topo da tela: centralizar */
+.tile-top {
+  position: absolute;
+  right: 10px; top: 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.focus-btn {
+  display: grid;
+  place-items: center;
+  width: 30px; height: 30px;
+  background: rgba(5, 7, 10, 0.72);
+  backdrop-filter: blur(6px);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  font-size: 14px;
+  cursor: pointer;
+  line-height: 1;
+}
+.focus-btn:hover { border-color: var(--signal); color: var(--signal); }
+
+/* botões de mudo por tela (voz e transmissão, independentes) */
 .tile-audio {
   position: absolute;
   right: 10px;
   bottom: 10px;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+}
+.mute-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   background: rgba(5, 7, 10, 0.72);
   backdrop-filter: blur(6px);
   border: 1px solid var(--border);
   border-radius: 999px;
-  padding: 5px 10px 5px 8px;
-}
-.vol-mute {
-  background: transparent;
-  border: none;
+  padding: 5px 10px;
   color: var(--text);
-  font-size: 15px;
+  font-size: 12px;
   cursor: pointer;
-  line-height: 1;
-  padding: 0;
 }
-.vol-slider {
-  width: 78px;
-  accent-color: var(--teal);
-  cursor: pointer;
+.mute-btn:hover { border-color: var(--teal); }
+.mute-btn.off {
+  border-color: rgba(255, 77, 77, 0.5);
+  color: #ff9a9a;
 }
 
 /* toast */
@@ -568,6 +622,16 @@ input[type="text"]:focus {
     box-shadow: -20px 0 60px -20px #000;
   }
   .chat-close { display: block; }
+
+  /* modo foco: miniaturas em faixa horizontal embaixo */
+  .spotlight { flex-direction: column; }
+  .spotlight-strip {
+    flex: 0 0 auto;
+    flex-direction: row;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+  .spotlight-strip .tile { flex: 0 0 160px; }
 }
 
 @media (max-width: 560px) {
