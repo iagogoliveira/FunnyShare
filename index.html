@@ -48,6 +48,7 @@
       </div>
       <div class="topbar-right">
         <span id="people-count" class="people-count">1 na sala</span>
+        <button id="people-toggle" class="ghost-btn">Pessoas</button>
         <button id="chat-toggle" class="ghost-btn">
           Chat <span id="chat-unread" class="chat-unread" hidden>0</span>
         </button>
@@ -67,16 +68,39 @@
         </div>
       </div>
 
-      <aside id="chat" class="chat">
-        <div class="chat-head">
-          <span>Chat da sala</span>
-          <button id="chat-close" class="chat-close" aria-label="Fechar chat">✕</button>
+      <aside id="side" class="side">
+        <div class="side-head">
+          <div class="side-tabs">
+            <button id="tab-btn-people" class="side-tab active" data-tab="people">Pessoas</button>
+            <button id="tab-btn-chat" class="side-tab" data-tab="chat">
+              Chat <span id="chat-unread" class="chat-unread" hidden>0</span>
+            </button>
+          </div>
+          <button id="side-close" class="chat-close" aria-label="Fechar painel">✕</button>
         </div>
-        <div id="chat-messages" class="chat-messages"></div>
-        <form id="chat-form" class="chat-form" autocomplete="off">
-          <input id="chat-input" type="text" placeholder="Escreva uma mensagem…" maxlength="1000" />
-          <button type="submit" class="chat-send">Enviar</button>
-        </form>
+
+        <div id="pane-people" class="side-pane">
+          <div class="audio-settings">
+            <div class="settings-title">Seu áudio</div>
+            <label class="setting">
+              <span>Microfone</span>
+              <select id="mic-select"></select>
+            </label>
+            <label class="setting" id="spk-row" hidden>
+              <span>Alto-falante</span>
+              <select id="spk-select"></select>
+            </label>
+          </div>
+          <div id="people-list" class="people-list"></div>
+        </div>
+
+        <div id="pane-chat" class="side-pane" hidden>
+          <div id="chat-messages" class="chat-messages"></div>
+          <form id="chat-form" class="chat-form" autocomplete="off">
+            <input id="chat-input" type="text" placeholder="Escreva uma mensagem…" maxlength="1000" />
+            <button type="submit" class="chat-send">Enviar</button>
+          </form>
+        </div>
       </aside>
     </div>
 

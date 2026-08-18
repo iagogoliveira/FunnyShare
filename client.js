@@ -32,12 +32,19 @@ const statusLine = $("status");
 const peopleCount = $("people-count");
 const roomCodeEl = $("room-code");
 const micBtn = $("mic-btn");
-const chatEl = $("chat");
+const sideEl = $("side");
 const chatMessages = $("chat-messages");
-const chatToggle = $("chat-toggle");
 const chatUnread = $("chat-unread");
+const peopleList = $("people-list");
+const micSelect = $("mic-select");
+const spkSelect = $("spk-select");
+const spkRow = $("spk-row");
 
 let unread = 0;
+let selectedMicId = null;
+let selectedSpkId = null;
+const supportsSinkId =
+  typeof HTMLMediaElement !== "undefined" && "setSinkId" in HTMLMediaElement.prototype;
 
 // prefill room from URL (?room=xxxx)
 const urlRoom = new URLSearchParams(location.search).get("room");
@@ -84,15 +91,100 @@ $("chat-form").addEventListener("submit", (e) => {
   input.focus();
 });
 
-chatToggle.addEventListener("click", () => {
-  const nowHidden = !chatEl.hidden;
-  chatEl.hidden = nowHidden;
-  if (!nowHidden) clearUnread();
+$("people-toggle").addEventListener("click", () => openSide("people"));
+$("chat-toggle").addEventListener("click", () => openSide("chat"));
+$("side-close").addEventListener("click", () => { sideEl.hidden = true; });
+$("tab-btn-people").addEventListener("click", () => setTab("people"));
+$("tab-btn-chat").addEventListener("click", () => setTab("chat"));
+
+function openSide(tab) {
+  sideEl.hidden = false; // relevante no celular (sobreposto); no desktop já é visível
+  setTab(tab);
+}
+
+function setTab(tab) {
+  const isPeople = tab === "people";
+  $("pane-people").hidden = !isPeople;
+  $("pane-chat").hidden = isPeople;
+  $("tab-btn-people").classList.toggle("active", isPeople);
+  $("tab-btn-chat").classList.toggle("active", !isPeople);
+  if (!isPeople) clearUnread();
+}
+
+// --- seletores de dispositivo de áudio ---
+async function refreshDevices() {
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+
+    const mics = devices.filter((d) => d.kind === "audioinput");
+    micSelect.innerHTML = "";
+    mics.forEach((d, i) => {
+      const o = document.createElement("option");
+      o.value = d.deviceId;
+      o.textContent = d.label || `Microfone ${i + 1}`;
+      micSelect.appendChild(o);
+    });
+    if (selectedMicId) micSelect.value = selectedMicId;
+    else selectedMicId = micSelect.value || null;
+
+    if (supportsSinkId) {
+      const spks = devices.filter((d) => d.kind === "audiooutput");
+      spkSelect.innerHTML = "";
+      spks.forEach((d, i) => {
+        const o = document.createElement("option");
+        o.value = d.deviceId;
+        o.textContent = d.label || `Alto-falante ${i + 1}`;
+        spkSelect.appendChild(o);
+      });
+      spkRow.hidden = spks.length === 0;
+      if (selectedSpkId) spkSelect.value = selectedSpkId;
+    } else {
+      spkRow.hidden = true;
+    }
+  } catch {}
+}
+
+micSelect.addEventListener("change", async () => {
+  selectedMicId = micSelect.value;
+  if (!voiceOn || !micStream) return;
+  try {
+    const fresh = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        deviceId: { exact: selectedMicId },
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    });
+    const newTrack = fresh.getAudioTracks()[0];
+    const prev = micStream.getAudioTracks()[0];
+    newTrack.enabled = prev ? prev.enabled : true;
+    for (const state of peers.values()) {
+      if (state.micSender) await state.micSender.replaceTrack(newTrack);
+    }
+    micStream.getTracks().forEach((t) => t.stop());
+    micStream = fresh;
+    updateVoiceButtons();
+    updateSelfVoice();
+    toast("Microfone trocado.");
+  } catch {
+    toast("Não consegui trocar o microfone.");
+  }
 });
 
-$("chat-close").addEventListener("click", () => {
-  chatEl.hidden = true;
+spkSelect.addEventListener("change", () => {
+  selectedSpkId = spkSelect.value;
+  applyOutputDevice();
 });
+
+function applyOutputDevice(root = document) {
+  if (!supportsSinkId || !selectedSpkId) return;
+  root.querySelectorAll("audio.voice-sink, .tile video").forEach((el) => {
+    if (el.setSinkId) el.setSinkId(selectedSpkId).catch(() => {});
+  });
+}
+
+navigator.mediaDevices?.addEventListener?.("devicechange", refreshDevices);
 
 // --- botão de áudio da própria transmissão ---
 micBtn.addEventListener("click", () => {
@@ -157,7 +249,7 @@ function handleSignal(msg) {
 
     case "chat":
       appendMessage(msg.name, msg.text, msg.ts, "theirs");
-      if (chatEl.hidden) bumpUnread();
+      if (sideEl.hidden || $("pane-chat").hidden) bumpUnread();
       break;
 
     case "offer":
@@ -298,6 +390,8 @@ function removePeer(peerId) {
   }
   const tile = document.querySelector(`[data-tile="${peerId}"]`);
   if (tile) tile.remove();
+  const row = document.querySelector(`[data-person="${peerId}"]`);
+  if (row) row.remove();
   if (focusedId === peerId) focusedId = null;
   relayout();
 }
@@ -356,6 +450,7 @@ async function startVoice() {
   try {
     micStream = await navigator.mediaDevices.getUserMedia({
       audio: {
+        deviceId: selectedMicId ? { exact: selectedMicId } : undefined,
         echoCancellation: true,
         noiseSuppression: true,
         autoGainControl: true,
@@ -370,6 +465,7 @@ async function startVoice() {
   for (const state of peers.values()) addMicTrackToPeer(state);
   updateVoiceButtons();
   updateSelfVoice();
+  refreshDevices(); // agora com permissão, os nomes dos dispositivos aparecem
   toast("Você entrou no áudio da sala.");
 }
 
@@ -446,8 +542,12 @@ function enterStage() {
   // estado inicial do chat
   chatMessages.innerHTML =
     '<p class="chat-empty">Ninguém escreveu ainda.<br>Diga um oi. 👋</p>';
-  // no celular o chat começa recolhido para não cobrir a tela
-  if (window.matchMedia("(max-width: 760px)").matches) chatEl.hidden = true;
+
+  setTab("people");
+  refreshDevices();
+
+  // no celular o painel começa recolhido para não cobrir a tela
+  if (window.matchMedia("(max-width: 760px)").matches) sideEl.hidden = true;
 }
 
 // --- mensagens de chat ---
@@ -522,42 +622,106 @@ function addTile(id, name, isSelf) {
       ${isSelf ? '<span class="you">· você</span>' : ""}
     </div>
     <div class="voice-badge">🎙️ no áudio</div>
-    ${isSelf ? "" : `
-    <div class="tile-audio">
-      <button class="mute-btn mute-voice" title="Silenciar a voz desta pessoa" hidden>🎙️ Voz</button>
-      <button class="mute-btn mute-screen" title="Silenciar o áudio da transmissão" hidden>🔊 Transmissão</button>
-    </div>`}
   `;
   wall.appendChild(tile);
-  wireTile(tile, id, isSelf);
-  relayout();
-}
-
-function wireTile(tile, id, isSelf) {
-  const focusBtn = tile.querySelector(".focus-btn");
-  focusBtn.addEventListener("click", (e) => {
+  tile.querySelector(".focus-btn").addEventListener("click", (e) => {
     e.stopPropagation();
     toggleFocus(id);
   });
 
-  if (isSelf) return;
+  renderParticipant(id, name, isSelf);
+  applyOutputDevice(tile);
+  relayout();
+}
 
-  const video = tile.querySelector("video");
-  const audio = tile.querySelector("audio.voice-sink");
-  const muteVoice = tile.querySelector(".mute-voice");
-  const muteScreen = tile.querySelector(".mute-screen");
+// --- coluna de participantes (controles separados das telas) ---
+function renderParticipant(id, name, isSelf) {
+  if (document.querySelector(`[data-person="${id}"]`)) return;
+
+  const row = document.createElement("div");
+  row.className = "person";
+  row.dataset.person = id;
+  row.innerHTML = `
+    <div class="person-head">
+      <div class="person-avatar">${initials(name)}</div>
+      <div class="person-name">${escapeHtml(name)}${isSelf ? ' <span class="you">· você</span>' : ""}</div>
+    </div>
+    ${isSelf ? "" : `
+    <div class="person-controls">
+      <div class="ctl ctl-voice" hidden>
+        <button class="mute-btn mute-voice" title="Silenciar voz">🎙️</button>
+        <input class="vol vol-voice" type="range" min="0" max="100" value="100" title="Volume da voz" />
+      </div>
+      <div class="ctl ctl-screen" hidden>
+        <button class="mute-btn mute-screen" title="Silenciar transmissão">🔊</button>
+        <input class="vol vol-screen" type="range" min="0" max="100" value="100" title="Volume da transmissão" />
+      </div>
+      <div class="person-quiet">Sem áudio no momento</div>
+    </div>`}
+  `;
+  peopleList.appendChild(row);
+  if (!isSelf) wireParticipant(row, id);
+}
+
+function tileMedia(id) {
+  const tile = document.querySelector(`[data-tile="${id}"]`);
+  return {
+    video: tile ? tile.querySelector("video") : null,
+    audio: tile ? tile.querySelector("audio.voice-sink") : null,
+  };
+}
+
+function wireParticipant(row, id) {
+  const muteVoice = row.querySelector(".mute-voice");
+  const volVoice = row.querySelector(".vol-voice");
+  const muteScreen = row.querySelector(".mute-screen");
+  const volScreen = row.querySelector(".vol-screen");
+
+  const setVoiceIcon = (m) => { muteVoice.textContent = m ? "🔇" : "🎙️"; muteVoice.classList.toggle("off", m); };
+  const setScreenIcon = (m) => { muteScreen.textContent = m ? "🔇" : "🔊"; muteScreen.classList.toggle("off", m); };
 
   muteVoice.addEventListener("click", () => {
+    const { audio } = tileMedia(id);
+    if (!audio) return;
     audio.muted = !audio.muted;
-    muteVoice.classList.toggle("off", audio.muted);
-    muteVoice.innerHTML = audio.muted ? "🔇 Voz" : "🎙️ Voz";
+    if (!audio.muted && Number(volVoice.value) === 0) { volVoice.value = 100; audio.volume = 1; }
+    setVoiceIcon(audio.muted);
+  });
+  volVoice.addEventListener("input", () => {
+    const { audio } = tileMedia(id);
+    if (!audio) return;
+    const v = volVoice.value / 100;
+    audio.volume = v;
+    audio.muted = v === 0;
+    setVoiceIcon(audio.muted);
   });
 
   muteScreen.addEventListener("click", () => {
+    const { video } = tileMedia(id);
+    if (!video) return;
     video.muted = !video.muted;
-    muteScreen.classList.toggle("off", video.muted);
-    muteScreen.innerHTML = video.muted ? "🔇 Transmissão" : "🔊 Transmissão";
+    if (!video.muted && Number(volScreen.value) === 0) { volScreen.value = 100; video.volume = 1; }
+    setScreenIcon(video.muted);
   });
+  volScreen.addEventListener("input", () => {
+    const { video } = tileMedia(id);
+    if (!video) return;
+    const v = volScreen.value / 100;
+    video.volume = v;
+    video.muted = v === 0;
+    setScreenIcon(video.muted);
+  });
+}
+
+function refreshParticipant(id, hasVoice, hasScreenAudio) {
+  const row = document.querySelector(`[data-person="${id}"]`);
+  if (!row) return;
+  const cv = row.querySelector(".ctl-voice");
+  const cs = row.querySelector(".ctl-screen");
+  const quiet = row.querySelector(".person-quiet");
+  if (cv) cv.hidden = !hasVoice;
+  if (cs) cs.hidden = !hasScreenAudio;
+  if (quiet) quiet.hidden = hasVoice || hasScreenAudio;
 }
 
 // --- modo foco (centralizar uma tela) ---
@@ -613,7 +777,7 @@ function registerInboundStream(peerId, stream) {
 }
 
 // Separa tela (stream com vídeo) de voz (stream só de áudio) e liga cada
-// uma no seu próprio elemento, para poder silenciar as duas de forma independente.
+// uma no seu próprio elemento; os controles ficam na coluna de participantes.
 function updateTileMedia(peerId) {
   const state = peers.get(peerId);
   if (!state) return;
@@ -623,8 +787,6 @@ function updateTileMedia(peerId) {
   const video = tile.querySelector("video");
   const audio = tile.querySelector("audio.voice-sink");
   const empty = tile.querySelector(".tile-empty");
-  const muteVoice = tile.querySelector(".mute-voice");
-  const muteScreen = tile.querySelector(".mute-screen");
 
   const live = (t) => t.readyState === "live" && !t.muted;
   let screenStream = null;
@@ -640,14 +802,14 @@ function updateTileMedia(peerId) {
 
   if (video.srcObject !== (screenStream || null)) video.srcObject = screenStream || null;
   if (audio && audio.srcObject !== (voiceStream || null)) audio.srcObject = voiceStream || null;
+  applyOutputDevice(tile);
 
   video.hidden = !hasScreenVideo;
   empty.style.display = hasScreenVideo ? "none" : "";
   setTileLive(peerId, hasScreenVideo);
   tile.classList.toggle("has-voice", hasVoice);
 
-  if (muteScreen) muteScreen.hidden = !hasScreenAudio;
-  if (muteVoice) muteVoice.hidden = !hasVoice;
+  refreshParticipant(peerId, hasVoice, hasScreenAudio);
 }
 
 function attachStream(id, stream, isSelf) {

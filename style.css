@@ -265,8 +265,8 @@ input[type="text"]:focus {
   flex: 0 0 auto;
 }
 
-/* ---------- chat ---------- */
-.chat {
+/* ---------- painel lateral (abas Pessoas / Chat) ---------- */
+.side {
   flex: 0 0 320px;
   display: flex;
   flex-direction: column;
@@ -275,17 +275,27 @@ input[type="text"]:focus {
   background: var(--panel);
 }
 
-.chat-head {
+.side-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 14px 16px;
   border-bottom: 1px solid var(--border);
+  padding-right: 12px;
+}
+.side-tabs { display: flex; }
+.side-tab {
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  padding: 14px 16px;
   font-family: "Space Grotesk", sans-serif;
   font-weight: 700;
   font-size: 14px;
-  letter-spacing: -0.01em;
+  cursor: pointer;
 }
+.side-tab.active { color: var(--text); border-bottom-color: var(--signal); }
+
 .chat-close {
   display: none;
   background: transparent;
@@ -297,6 +307,76 @@ input[type="text"]:focus {
 }
 .chat-close:hover { color: var(--text); }
 
+.side-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ajustes de áudio do usuário */
+.audio-settings {
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.settings-title {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 11px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.setting { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; color: var(--muted); }
+.setting select {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  color: var(--text);
+  font-size: 13px;
+  font-family: inherit;
+}
+.setting select:focus { outline: none; border-color: var(--signal); }
+
+/* lista de participantes */
+.people-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.person {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: var(--panel-2);
+}
+.person-head { display: flex; align-items: center; gap: 10px; }
+.person-avatar {
+  width: 34px; height: 34px;
+  border-radius: 50%;
+  display: grid; place-items: center;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 13px;
+}
+.person-name { font-size: 14px; font-weight: 500; }
+.person-name .you { color: var(--teal); font-weight: 400; font-size: 12.5px; }
+
+.person-controls { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+.ctl { display: flex; align-items: center; gap: 8px; }
+.ctl .mute-btn { flex: 0 0 auto; }
+.ctl .vol { flex: 1; accent-color: var(--teal); cursor: pointer; }
+.person-quiet { font-size: 12px; color: var(--muted); font-style: italic; }
+
+/* ---------- chat ---------- */
 .chat-messages {
   flex: 1;
   overflow-y: auto;
@@ -612,11 +692,11 @@ input[type="text"]:focus {
 }
 
 @media (max-width: 760px) {
-  /* chat vira um painel sobreposto no celular */
-  .chat {
+  /* painel lateral vira sobreposto no celular */
+  .side {
     position: fixed;
     top: 0; right: 0; bottom: 0;
-    width: min(360px, 88vw);
+    width: min(360px, 90vw);
     flex-basis: auto;
     z-index: 60;
     box-shadow: -20px 0 60px -20px #000;
