@@ -20,18 +20,38 @@
 html, body {
   margin: 0;
   height: 100%;
+  overflow: hidden; /* só as áreas internas rolam; nunca a página inteira */
   background: var(--bg);
   color: var(--text);
   font-family: "Inter", system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 
+/* barras de rolagem finas e no tema */
+* {
+  scrollbar-width: thin;                       /* Firefox */
+  scrollbar-color: #2c3644 transparent;        /* Firefox: polegar / trilho */
+}
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: #2c3644;
+  border-radius: 999px;
+  border: 2px solid transparent;               /* deixa o polegar "flutuando" */
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #3a4757;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-corner { background: transparent; }
+
 code { font-family: "JetBrains Mono", monospace; }
 
 /* ---------- lobby ---------- */
 .lobby {
   position: relative;
-  min-height: 100dvh;
+  height: 100dvh;
   display: flex;
   align-items: safe center;
   justify-content: center;
