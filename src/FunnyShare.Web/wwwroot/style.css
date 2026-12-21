@@ -669,21 +669,64 @@ input[type="text"]:focus {
 }
 .focus-btn:hover { border-color: var(--signal); color: var(--signal); }
 
-/* picture-in-picture e tela cheia só aparecem quando há transmissão */
-.tile:not(.is-live) .pip-btn,
-.tile:not(.is-live) .fullscreen-btn,
+/* barra do player, no estilo do YouTube: degradê embaixo, volume à esquerda,
+   janela flutuante, teatro e tela cheia à direita */
+.player-bar {
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  padding: 28px 10px 6px;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.75));
+  opacity: 0;
+  transition: opacity 0.2s;
+  pointer-events: none;
+}
+.tile.is-live .player-bar { display: flex; }
+/* no modo teatro a barra fica disponível mesmo se a transmissão parar, para dar para sair */
+.tile.focused .player-bar { display: flex; }
+.tile.controls-on .player-bar { opacity: 1; pointer-events: auto; }
+.tile.is-live.controls-on .tile-label { opacity: 0; }
+.tile-label { transition: opacity 0.2s; }
+.pb-left, .pb-right { display: flex; align-items: center; gap: 2px; }
+.pb-btn {
+  display: grid;
+  place-items: center;
+  width: 38px; height: 38px;
+  background: none;
+  border: 0;
+  border-radius: 50%;
+  color: #fff;
+  opacity: 0.9;
+  cursor: pointer;
+}
+.pb-btn:hover { opacity: 1; background: rgba(255, 255, 255, 0.12); }
+.pb-volume { display: none; align-items: center; }
+.tile.has-screen-audio .pb-volume { display: flex; }
+/* o slider abre ao passar o mouse no volume, como no YouTube */
+.pb-volume .vol {
+  width: 0;
+  opacity: 0;
+  transition: width 0.2s, opacity 0.2s;
+  accent-color: #fff;
+}
+.pb-volume:hover .vol,
+.pb-volume:focus-within .vol { width: 80px; opacity: 1; margin: 0 6px; }
+.thumb .pb-volume .vol { display: none; }
+.thumb .player-bar { padding-top: 14px; }
+.thumb .pip-btn, .thumb .fullscreen-btn { display: none; }
 .no-pip .pip-btn { display: none; }
+@media (hover: none) { .pb-volume .vol { width: 70px; opacity: 1; margin: 0 6px; } }
 
-/* em tela cheia, só a transmissão sobre fundo preto */
 .tile:fullscreen { border: 0; border-radius: 0; background: #000; }
 .tile:fullscreen video { width: 100%; height: 100%; object-fit: contain; }
 .tile:fullscreen .tile-label,
 .tile:fullscreen .voice-badge,
 .tile:fullscreen .live-badge,
-.tile:fullscreen .center-btn,
-.tile:fullscreen .pip-btn { display: none; }
-.tile:fullscreen .tile-top { opacity: 0; transition: opacity 0.2s; }
-.tile:fullscreen:hover .tile-top { opacity: 1; }
+.tile:fullscreen .center-btn { display: none; }
+.tile:fullscreen .player-bar { padding: 60px 24px 14px; }
+.tile:fullscreen:not(.controls-on) { cursor: none; }
 
 /* botões de mudo por tela (voz e transmissão, independentes) */
 .tile-audio {

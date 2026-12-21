@@ -788,23 +788,34 @@ function addTile(id, name, isSelf) {
     ${isSelf ? "" : '<audio class="voice-sink" autoplay hidden></audio>'}
     <div class="tile-top">
       <div class="live-badge">● AO VIVO</div>
-      ${isSelf ? "" : `
-      <button class="focus-btn pip-btn" title="Picture-in-picture: assistir numa janela flutuante" aria-label="Picture-in-picture">⧉</button>
-      <button class="focus-btn fullscreen-btn" title="Tela cheia (Esc para sair)" aria-label="Tela cheia">⤢</button>`}
-      <button class="focus-btn center-btn" title="Centralizar tela">⛶</button>
     </div>
     <div class="tile-label">
       <span>${escapeHtml(name)}</span>
       ${isSelf ? '<span class="you">· você</span>' : ""}
     </div>
     <div class="voice-badge">🎙️ no áudio</div>
+    <div class="player-bar">
+      <div class="pb-left">
+        ${isSelf ? "" : `
+        <div class="pb-volume">
+          <button class="pb-btn mute-screen" title="Silenciar transmissão (m)">${ICONS.volume}</button>
+          <input class="vol vol-screen" type="range" min="0" max="100" value="100" aria-label="Volume da transmissão" />
+        </div>`}
+      </div>
+      <div class="pb-right">
+        <button class="pb-btn pip-btn" title="Janela flutuante">${ICONS.pip}</button>
+        <button class="pb-btn center-btn" title="Modo teatro">${ICONS.theater}</button>
+        <button class="pb-btn fullscreen-btn" title="Tela cheia (f)">${ICONS.fullscreen}</button>
+      </div>
+    </div>
   `;
   wall.appendChild(tile);
   tile.querySelector(".center-btn").addEventListener("click", (e) => {
     e.stopPropagation();
     toggleFocus(id);
   });
-  if (!isSelf) {
+  wirePlayerBar(tile);
+  {
     const video = tile.querySelector("video");
     tile.querySelector(".pip-btn").addEventListener("click", (e) => {
       e.stopPropagation();
@@ -815,12 +826,56 @@ function addTile(id, name, isSelf) {
       toggleFullscreen(tile, video);
     });
     video.addEventListener("dblclick", () => toggleFullscreen(tile, video));
+    if (!isSelf) wireScreenAudio(tile, id);
   }
 
   renderParticipant(id, name, isSelf);
   applyOutputDevice(tile);
   relayout();
 }
+
+// --- barra do player (estilo YouTube) ---
+const svg = (path) =>
+  `<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="${path}"/></svg>`;
+const ICONS = {
+  volume: svg("M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"),
+  muted: svg("M16.5 12A4.5 4.5 0 0 0 14 8v2.2l2.45 2.45c.03-.2.05-.41.05-.65zM19 12c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.8 8.8 0 0 0 21 12a9 9 0 0 0-7-8.77v2.06A7 7 0 0 1 19 12zM4.27 3 3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a9 9 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4 9.91 6.09 12 8.18V4z"),
+  pip: svg("M19 11h-8v6h8v-6zm4 8V5a2 2 0 0 0-2-2H3a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h18a2 2 0 0 0 2-2zm-2 .02H3V4.97h18v14.05z"),
+  theater: svg("M19 6H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2zm0 10H5V8h14v8z"),
+  theaterExit: svg("M17 8H7a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4a2 2 0 0 0-2-2zm0 6H7v-4h10v4z"),
+  fullscreen: svg("M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"),
+  fullscreenExit: svg("M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"),
+};
+
+// A barra aparece ao mexer o mouse sobre a tela e some após 2,5 s parado,
+// como no YouTube. No toque, um toque mostra e esconde.
+function wirePlayerBar(tile) {
+  let timer = null;
+  const show = () => {
+    tile.classList.add("controls-on");
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (!tile.querySelector(".player-bar:hover")) tile.classList.remove("controls-on");
+    }, 2500);
+  };
+  tile.addEventListener("mousemove", show);
+  tile.addEventListener("mouseleave", () => { clearTimeout(timer); tile.classList.remove("controls-on"); });
+  tile.addEventListener("focusin", show);
+  tile.addEventListener("touchstart", (e) => {
+    if (e.target.closest(".player-bar")) return show();
+    if (tile.classList.contains("controls-on")) tile.classList.remove("controls-on");
+    else show();
+  }, { passive: true });
+}
+
+// Atalhos do YouTube para a tela com o mouse em cima: f = tela cheia, m = mudo.
+document.addEventListener("keydown", (e) => {
+  if (e.target.closest("input, textarea, select") || e.ctrlKey || e.metaKey || e.altKey) return;
+  const tile = document.fullscreenElement || document.querySelector(".tile.is-live:hover");
+  if (!tile) return;
+  if (e.key === "f") tile.querySelector(".fullscreen-btn").click();
+  if (e.key === "m") tile.querySelector(".mute-screen")?.click();
+});
 
 // --- picture-in-picture e tela cheia ---
 const pipSupported = "pictureInPictureEnabled" in document && document.pictureInPictureEnabled;
@@ -844,6 +899,15 @@ async function toggleFullscreen(tile, video) {
     toast("Não consegui abrir a tela cheia neste navegador.");
   }
 }
+
+// O botão de tela cheia vira "Sair" enquanto ela está aberta.
+document.addEventListener("fullscreenchange", () => {
+  document.querySelectorAll(".fullscreen-btn").forEach((btn) => {
+    const open = document.fullscreenElement === btn.closest(".tile");
+    btn.innerHTML = open ? ICONS.fullscreenExit : ICONS.fullscreen;
+    btn.title = open ? "Sair da tela cheia (f)" : "Tela cheia (f)";
+  });
+});
 
 // Fecha a janela flutuante e a tela cheia quando a transmissão daquela tela acaba.
 function closeViewersOf(tile) {
@@ -893,11 +957,8 @@ function tileMedia(id) {
 function wireParticipant(row, id) {
   const muteVoice = row.querySelector(".mute-voice");
   const volVoice = row.querySelector(".vol-voice");
-  const muteScreen = row.querySelector(".mute-screen");
-  const volScreen = row.querySelector(".vol-screen");
 
   const setVoiceIcon = (m) => { muteVoice.textContent = m ? "🔇" : "🎙️"; muteVoice.classList.toggle("off", m); };
-  const setScreenIcon = (m) => { muteScreen.textContent = m ? "🔇" : "🔊"; muteScreen.classList.toggle("off", m); };
 
   muteVoice.addEventListener("click", () => {
     const { audio } = tileMedia(id);
@@ -915,21 +976,47 @@ function wireParticipant(row, id) {
     setVoiceIcon(audio.muted);
   });
 
-  muteScreen.addEventListener("click", () => {
+  wireScreenAudio(row, id);
+}
+
+// O volume da transmissão aparece no painel e em cima da própria tela.
+// Os dois controles mexem no mesmo vídeo e ficam sempre iguais.
+function wireScreenAudio(container, id) {
+  const mute = container.querySelector(".mute-screen");
+  const vol = container.querySelector(".vol-screen");
+  mute.addEventListener("click", (e) => {
+    e.stopPropagation();
     const { video } = tileMedia(id);
     if (!video) return;
-    video.muted = !video.muted;
-    if (!video.muted && Number(volScreen.value) === 0) { volScreen.value = 100; video.volume = 1; }
-    setScreenIcon(video.muted);
+    // como no YouTube: tirar o mudo volta ao volume de antes (ou 100% se estava em zero)
+    const muted = !video.muted;
+    setScreenVolume(id, !muted && video.volume === 0 ? 1 : video.volume, muted);
   });
-  volScreen.addEventListener("input", () => {
-    const { video } = tileMedia(id);
-    if (!video) return;
-    const v = volScreen.value / 100;
-    video.volume = v;
-    video.muted = v === 0;
-    setScreenIcon(video.muted);
-  });
+  vol.addEventListener("input", () => setScreenVolume(id, vol.value / 100, Number(vol.value) === 0));
+  vol.addEventListener("click", (e) => e.stopPropagation());
+  vol.addEventListener("dblclick", (e) => e.stopPropagation());
+}
+
+function setScreenVolume(id, volume, muted) {
+  const { video } = tileMedia(id);
+  if (!video) return;
+  video.volume = volume;
+  video.muted = muted;
+  const places = [
+    document.querySelector(`[data-tile="${id}"]`),
+    document.querySelector(`[data-person="${id}"]`),
+  ];
+  for (const place of places) {
+    if (!place) continue;
+    const vol = place.querySelector(".vol-screen");
+    const mute = place.querySelector(".mute-screen");
+    if (vol) vol.value = muted ? 0 : Math.round(volume * 100);
+    if (mute) {
+      if (mute.classList.contains("pb-btn")) mute.innerHTML = muted ? ICONS.muted : ICONS.volume;
+      else mute.textContent = muted ? "🔇" : "🔊";
+      mute.classList.toggle("off", muted);
+    }
+  }
 }
 
 function refreshParticipant(id, hasVoice, hasScreenAudio) {
@@ -941,6 +1028,8 @@ function refreshParticipant(id, hasVoice, hasScreenAudio) {
   if (cv) cv.hidden = !hasVoice;
   if (cs) cs.hidden = !hasScreenAudio;
   if (quiet) quiet.hidden = hasVoice || hasScreenAudio;
+  const tile = document.querySelector(`[data-tile="${id}"]`);
+  if (tile) tile.classList.toggle("has-screen-audio", hasScreenAudio);
 }
 
 // --- modo foco (centralizar uma tela) ---
@@ -962,8 +1051,8 @@ function relayout() {
       t.classList.toggle("thumb", !focused);
       const btn = t.querySelector(".center-btn");
       if (btn) {
-        btn.textContent = focused ? "🡼" : "⛶";
-        btn.title = focused ? "Voltar à grade" : "Centralizar tela";
+        btn.innerHTML = focused ? ICONS.theaterExit : ICONS.theater;
+        btn.title = focused ? "Voltar à grade" : "Modo teatro";
       }
       (focused ? spotlightMain : spotlightStrip).appendChild(t);
     });
@@ -975,8 +1064,8 @@ function relayout() {
       t.classList.remove("focused", "thumb");
       const btn = t.querySelector(".center-btn");
       if (btn) {
-        btn.textContent = "⛶";
-        btn.title = "Centralizar tela";
+        btn.innerHTML = ICONS.theater;
+        btn.title = "Modo teatro";
       }
       wall.appendChild(t);
     });
