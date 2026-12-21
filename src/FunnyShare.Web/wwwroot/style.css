@@ -717,6 +717,22 @@ input[type="text"]:focus {
 .thumb .player-bar { padding-top: 14px; }
 .thumb .pip-btn, .thumb .fullscreen-btn { display: none; }
 .no-pip .pip-btn { display: none; }
+.stats-box {
+  position: absolute;
+  left: 10px; top: 10px;
+  margin: 0;
+  padding: 10px 12px;
+  max-width: calc(100% - 20px);
+  max-height: calc(100% - 70px);
+  overflow: auto;
+  background: rgba(0, 0, 0, 0.78);
+  border-radius: 8px;
+  color: #e8eef6;
+  font: 11.5px/1.5 "JetBrains Mono", monospace;
+  white-space: pre;
+  z-index: 2;
+}
+.thumb .stats-btn { display: none; }
 @media (hover: none) { .pb-volume .vol { width: 70px; opacity: 1; margin: 0 6px; } }
 
 .tile:fullscreen { border: 0; border-radius: 0; background: #000; }

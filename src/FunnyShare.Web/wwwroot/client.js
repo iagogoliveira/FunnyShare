@@ -9,7 +9,16 @@ const ICE = {
 
 // A transmissão é pensada para jogos e filmes: prioriza fluidez (60 fps)
 // e, quando a rede aperta, reduz a resolução em vez de perder quadros.
-const VIDEO = { hint: "motion", degradation: "maintain-framerate", maxFramerate: 60, maxBitrate: 8_000_000 };
+const VIDEO = { hint: "motion", degradation: "maintain-framerate", maxFramerate: 60 };
+
+// A sala é uma malha: quem transmite envia uma cópia para cada pessoa. Por isso o
+// upload total é dividido entre os espectadores, em vez de 8 Mbps fixos por cópia
+// (com 4 pessoas isso pediria 32 Mbps de upload, mais do que a maioria das casas tem).
+const UPLOAD_BUDGET = 10_000_000;
+const PER_VIEWER_MAX = 6_000_000;
+const PER_VIEWER_MIN = 1_500_000;
+const videoBitrateFor = (viewers) =>
+  Math.round(Math.min(PER_VIEWER_MAX, Math.max(PER_VIEWER_MIN, UPLOAD_BUDGET / Math.max(1, viewers))));
 const SCREEN_AUDIO_BITRATE = 128_000;
 
 // Pede só o som do que está sendo transmitido:
@@ -18,7 +27,13 @@ const SCREEN_AUDIO_BITRATE = 128_000;
 //   para ninguém ouvir eco de si mesmo.
 // O processamento de voz fica desligado porque estraga música e efeitos de jogo.
 const DISPLAY_MEDIA = {
-  video: { frameRate: { ideal: 60 }, displaySurface: "window" },
+  // Até 1080p: telas 1440p/4K custam muito para codificar e chegam reduzidas de qualquer jeito.
+  video: {
+    frameRate: { ideal: 60, max: 60 },
+    width: { max: 1920 },
+    height: { max: 1080 },
+    displaySurface: "window",
+  },
   audio: {
     restrictOwnAudio: true,
     suppressLocalAudioPlayback: false,
@@ -457,8 +472,28 @@ function addScreenTracksToPeer(state) {
   localStream.getTracks().forEach((t) => {
     const sender = state.pc.addTrack(t, localStream);
     state.screenSenders.push(sender);
-    applyEncoding(sender);
+    if (t.kind === "video") preferHardwareCodec(state.pc, sender);
   });
+  rebalanceUpload();
+}
+
+// Quando alguém entra ou sai, redistribui o upload entre todos os espectadores.
+function rebalanceUpload() {
+  for (const state of peers.values()) state.screenSenders.forEach(applyEncoding);
+}
+
+// H.264 costuma ter codificador na placa de vídeo, o que tira peso do processador
+// de quem transmite para várias pessoas. Se o navegador não tiver, segue o padrão.
+function preferHardwareCodec(pc, sender) {
+  const transceiver = pc.getTransceivers().find((t) => t.sender === sender);
+  const caps = window.RTCRtpSender && RTCRtpSender.getCapabilities && RTCRtpSender.getCapabilities("video");
+  if (!transceiver || !transceiver.setCodecPreferences || !caps) return;
+  const h264 = caps.codecs.filter((c) => c.mimeType === "video/H264");
+  if (!h264.length) return;
+  // perfis "baseline/constrained" primeiro: são os que as placas mais suportam
+  h264.sort((a, b) => Number(/42e0|42001f/.test(b.sdpFmtpLine || "")) - Number(/42e0|42001f/.test(a.sdpFmtpLine || "")));
+  const rest = caps.codecs.filter((c) => c.mimeType !== "video/H264");
+  try { transceiver.setCodecPreferences([...h264, ...rest]); } catch {}
 }
 
 // Ajusta o encoder das faixas da transmissão.
@@ -470,7 +505,7 @@ async function applyEncoding(sender) {
     if (!params.encodings || !params.encodings.length) params.encodings = [{}];
     if (kind === "video") {
       params.encodings[0].maxFramerate = VIDEO.maxFramerate;
-      params.encodings[0].maxBitrate = VIDEO.maxBitrate;
+      params.encodings[0].maxBitrate = videoBitrateFor(peers.size);
       if ("degradationPreference" in params) params.degradationPreference = VIDEO.degradation;
     } else {
       params.encodings[0].maxBitrate = SCREEN_AUDIO_BITRATE;
@@ -525,6 +560,8 @@ async function onNegotiation(msg) {
           addMicTrackToPeer(state);
         }
       }
+      // limites de envio só valem depois de negociados; reaplica a cada troca
+      state.screenSenders.forEach(applyEncoding);
       setTimeout(() => renegotiateIfPending(msg.from, state), 0);
     } else if (msg.type === "ice-candidate") {
       try {
@@ -543,6 +580,7 @@ function removePeer(peerId) {
   if (state) {
     state.pc.close();
     peers.delete(peerId);
+    rebalanceUpload();
   }
   const tile = document.querySelector(`[data-tile="${peerId}"]`);
   closeViewersOf(tile);
@@ -794,6 +832,7 @@ function addTile(id, name, isSelf) {
       ${isSelf ? '<span class="you">· você</span>' : ""}
     </div>
     <div class="voice-badge">🎙️ no áudio</div>
+    <pre class="stats-box" hidden></pre>
     <div class="player-bar">
       <div class="pb-left">
         ${isSelf ? "" : `
@@ -803,6 +842,7 @@ function addTile(id, name, isSelf) {
         </div>`}
       </div>
       <div class="pb-right">
+        <button class="pb-btn stats-btn" title="Estatísticas da transmissão">${ICONS.stats}</button>
         <button class="pb-btn pip-btn" title="Janela flutuante">${ICONS.pip}</button>
         <button class="pb-btn center-btn" title="Modo teatro">${ICONS.theater}</button>
         <button class="pb-btn fullscreen-btn" title="Tela cheia (f)">${ICONS.fullscreen}</button>
@@ -815,6 +855,10 @@ function addTile(id, name, isSelf) {
     toggleFocus(id);
   });
   wirePlayerBar(tile);
+  tile.querySelector(".stats-btn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    toggleStats(tile, id, isSelf);
+  });
   {
     const video = tile.querySelector("video");
     tile.querySelector(".pip-btn").addEventListener("click", (e) => {
@@ -844,6 +888,7 @@ const ICONS = {
   theater: svg("M19 6H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2zm0 10H5V8h14v8z"),
   theaterExit: svg("M17 8H7a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4a2 2 0 0 0-2-2zm0 6H7v-4h10v4z"),
   fullscreen: svg("M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"),
+  stats: svg("M11 7h2v2h-2V7zm0 4h2v6h-2v-6zm1-9a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16z"),
   fullscreenExit: svg("M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"),
 };
 
@@ -876,6 +921,98 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "f") tile.querySelector(".fullscreen-btn").click();
   if (e.key === "m") tile.querySelector(".mute-screen")?.click();
 });
+
+// --- estatísticas da transmissão (como o "Estatísticas para nerds" do YouTube) ---
+const LIMIT_REASON = {
+  none: "nenhum",
+  cpu: "processador de quem transmite",
+  bandwidth: "rede (upload) de quem transmite",
+  other: "outro",
+};
+const statsTimers = new Map();
+const lastBytes = new Map();
+
+function toggleStats(tile, id, isSelf) {
+  const box = tile.querySelector(".stats-box");
+  if (statsTimers.has(tile)) {
+    clearInterval(statsTimers.get(tile));
+    statsTimers.delete(tile);
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  box.textContent = "Medindo…";
+  const update = async () => {
+    if (!tile.isConnected) {
+      clearInterval(statsTimers.get(tile));
+      statsTimers.delete(tile);
+      return;
+    }
+    box.textContent = isSelf ? await senderStats() : await receiverStats(id);
+  };
+  update();
+  statsTimers.set(tile, setInterval(update, 1000));
+}
+
+// bitrate a partir da diferença de bytes desde a última leitura
+function rate(key, bytes, timestamp) {
+  const prev = lastBytes.get(key);
+  lastBytes.set(key, { bytes, timestamp });
+  if (!prev || timestamp <= prev.timestamp) return "…";
+  return ((8 * (bytes - prev.bytes)) / (timestamp - prev.timestamp) / 1000).toFixed(1) + " Mbps";
+}
+
+async function connectionInfo(report) {
+  const pair = [...report.values()].find((s) => s.type === "candidate-pair" && s.nominated && s.state === "succeeded");
+  if (!pair) return { route: "—", rtt: "—" };
+  const local = report.get(pair.localCandidateId);
+  const remote = report.get(pair.remoteCandidateId);
+  const relayed = local?.candidateType === "relay" || remote?.candidateType === "relay";
+  return {
+    route: relayed ? "via servidor TURN" : "direta (P2P)",
+    rtt: pair.currentRoundTripTime != null ? Math.round(pair.currentRoundTripTime * 1000) + " ms" : "—",
+  };
+}
+
+async function receiverStats(peerId) {
+  const state = peers.get(peerId);
+  if (!state) return "Sem conexão com esta pessoa.";
+  const report = await state.pc.getStats();
+  const v = [...report.values()].find((s) => s.type === "inbound-rtp" && s.kind === "video" && s.bytesReceived > 0);
+  if (!v) return "Aguardando vídeo…";
+  const codec = report.get(v.codecId)?.mimeType?.replace("video/", "") || "—";
+  const lossPct = v.packetsReceived ? ((100 * v.packetsLost) / (v.packetsReceived + v.packetsLost)).toFixed(1) : "0";
+  const { route, rtt } = await connectionInfo(report);
+  return [
+    `Resolução   ${v.frameWidth || "—"}x${v.frameHeight || "—"}`,
+    `Quadros     ${Math.round(v.framesPerSecond || 0)} fps`,
+    `Recebendo   ${rate(peerId + ":in", v.bytesReceived, v.timestamp)}`,
+    `Codec       ${codec}`,
+    `Perda       ${lossPct}% dos pacotes`,
+    `Travadas    ${v.freezeCount ?? 0}`,
+    `Atraso      ${rtt}`,
+    `Conexão     ${route}`,
+  ].join("\n");
+}
+
+async function senderStats() {
+  if (!localStream) return "Você não está transmitindo.";
+  const lines = [];
+  for (const [peerId, state] of peers) {
+    const report = await state.pc.getStats();
+    const v = [...report.values()].find((s) => s.type === "outbound-rtp" && s.kind === "video");
+    if (!v) continue;
+    const codec = report.get(v.codecId)?.mimeType?.replace("video/", "") || "—";
+    const { route } = await connectionInfo(report);
+    lines.push(
+      `Para ${state.name}`,
+      `  ${v.frameWidth || "—"}x${v.frameHeight || "—"} · ${Math.round(v.framesPerSecond || 0)} fps · ${rate(peerId + ":out", v.bytesSent, v.timestamp)}`,
+      `  ${codec}${v.powerEfficientEncoder ? " (placa de vídeo)" : ""} · ${route}`,
+      `  Limitado por: ${LIMIT_REASON[v.qualityLimitationReason] || v.qualityLimitationReason || "—"}`,
+    );
+  }
+  return lines.length ? lines.join("\n") : "Ninguém está assistindo ainda.";
+}
 
 // --- picture-in-picture e tela cheia ---
 const pipSupported = "pictureInPictureEnabled" in document && document.pictureInPictureEnabled;
