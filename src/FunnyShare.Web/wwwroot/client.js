@@ -145,16 +145,67 @@ $("chat-form").addEventListener("submit", (e) => {
   input.focus();
 });
 
-$("people-toggle").addEventListener("click", () => openSide("people"));
-$("chat-toggle").addEventListener("click", () => openSide("chat"));
-$("side-close").addEventListener("click", () => { sideEl.hidden = true; });
+$("people-toggle").addEventListener("click", () => toggleSide("people"));
+$("chat-toggle").addEventListener("click", () => toggleSide("chat"));
+$("side-close").addEventListener("click", () => setSideOpen(false));
+$("side-toggle").addEventListener("click", () => setSideOpen(sideEl.hidden));
 $("tab-btn-people").addEventListener("click", () => setTab("people"));
 $("tab-btn-chat").addEventListener("click", () => setTab("chat"));
 
-function openSide(tab) {
-  sideEl.hidden = false; // relevante no celular (sobreposto); no desktop já é visível
+// Abre na aba pedida. Se ela já está aberta, o mesmo botão fecha o painel.
+function toggleSide(tab) {
+  const alreadyOpen = !sideEl.hidden && !$(`pane-${tab}`).hidden;
+  if (alreadyOpen) return setSideOpen(false);
+  setSideOpen(true);
   setTab(tab);
 }
+
+// --- painel lateral e modo "só as lives" ---
+const SIDE_KEY = "funnyshare.painel";
+const isPhone = window.matchMedia("(max-width: 760px)");
+
+// No computador, lembra a escolha. No celular o painel é uma gaveta e sempre começa fechado.
+function sideStartsOpen() {
+  if (isPhone.matches) return false;
+  try { return localStorage.getItem(SIDE_KEY) !== "fechado"; } catch { return true; }
+}
+
+function setSideOpen(open, { remember = true } = {}) {
+  sideEl.hidden = !open;
+  $("side-toggle").textContent = open ? "Só as lives" : "Mostrar painel";
+  if (open && !$("pane-chat").hidden) clearUnread();
+  if (remember && !isPhone.matches) {
+    try { localStorage.setItem(SIDE_KEY, open ? "aberto" : "fechado"); } catch {}
+  }
+  updateLivesOnly();
+}
+
+// Com o painel fechado e alguém ao vivo, mostra só as transmissões, no centro
+// e no maior tamanho que couber. Sem ninguém ao vivo, volta a mostrar todos.
+function updateLivesOnly() {
+  const lives = document.querySelectorAll(".tile.is-live").length;
+  const on = sideEl.hidden && !isPhone.matches && lives > 0;
+  stage.classList.toggle("lives-only", on);
+  if (on) fitLives(lives);
+}
+
+function fitLives(count) {
+  const gap = 14;
+  const width = wall.clientWidth - 36;
+  const height = wall.clientHeight - 36;
+  if (width <= 0 || height <= 0) return; // modo teatro: a grade está escondida
+  let best = 0;
+  for (let cols = 1; cols <= count; cols++) {
+    const rows = Math.ceil(count / cols);
+    const byWidth = (width - gap * (cols - 1)) / cols;
+    const byHeight = ((height - gap * (rows - 1)) / rows) * (16 / 9);
+    best = Math.max(best, Math.min(byWidth, byHeight));
+  }
+  wall.style.setProperty("--live-width", `${Math.floor(Math.max(best, 240))}px`);
+}
+
+new ResizeObserver(() => updateLivesOnly()).observe(wall);
+isPhone.addEventListener("change", () => updateLivesOnly());
 
 function setTab(tab) {
   const isPeople = tab === "people";
@@ -756,7 +807,7 @@ function enterStage() {
   refreshDevices();
 
   // no celular o painel começa recolhido para não cobrir a tela
-  if (window.matchMedia("(max-width: 760px)").matches) sideEl.hidden = true;
+  setSideOpen(sideStartsOpen(), { remember: false });
 }
 
 // --- mensagens de chat ---
@@ -1207,6 +1258,7 @@ function relayout() {
       wall.appendChild(t);
     });
   }
+  updateLivesOnly();
 }
 
 // Guarda um stream recebido e revê a exibição da tela dessa pessoa.
@@ -1283,6 +1335,7 @@ function setTileLive(id, live) {
   tile.classList.toggle("is-live", live);
 
   // conta quantos estão ao vivo para a barra de status
+  updateLivesOnly();
   const liveCount = document.querySelectorAll(".tile.is-live").length;
   if (liveCount === 0 && !localStream) {
     setStatus("Conectado. Ninguém está transmitindo ainda.");

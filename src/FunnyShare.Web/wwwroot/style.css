@@ -318,7 +318,8 @@ input[type="text"]:focus {
 .side-tab.active { color: var(--text); border-bottom-color: var(--signal); }
 
 .chat-close {
-  display: none;
+  display: block;
+  padding: 8px;
   background: transparent;
   border: none;
   color: var(--muted);
@@ -327,6 +328,17 @@ input[type="text"]:focus {
   line-height: 1;
 }
 .chat-close:hover { color: var(--text); }
+
+/* painel fechado: só as transmissões, centralizadas */
+.lives-only .tile:not(.is-live):not(.focused) { display: none; }
+.lives-only .wall {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: center;
+  justify-content: center;
+}
+.lives-only .wall .tile { flex: 0 0 auto; width: var(--live-width, 100%); max-width: 100%; }
+.lives-only .spotlight-strip:not(:has(.is-live)) { display: none; }
 
 .side-pane {
   flex: 1;
@@ -798,7 +810,7 @@ input[type="text"]:focus {
     z-index: 60;
     box-shadow: -20px 0 60px -20px #000;
   }
-  .chat-close { display: block; }
+  .side-toggle { display: none; }   /* no celular o painel já é uma gaveta */
 
   /* modo foco: miniaturas em faixa horizontal embaixo */
   .spotlight { flex-direction: column; }
