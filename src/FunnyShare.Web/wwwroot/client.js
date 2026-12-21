@@ -145,16 +145,67 @@ $("chat-form").addEventListener("submit", (e) => {
   input.focus();
 });
 
-$("people-toggle").addEventListener("click", () => openSide("people"));
-$("chat-toggle").addEventListener("click", () => openSide("chat"));
-$("side-close").addEventListener("click", () => { sideEl.hidden = true; });
+$("people-toggle").addEventListener("click", () => toggleSide("people"));
+$("chat-toggle").addEventListener("click", () => toggleSide("chat"));
+$("side-close").addEventListener("click", () => setSideOpen(false));
+$("side-toggle").addEventListener("click", () => setSideOpen(sideEl.hidden));
 $("tab-btn-people").addEventListener("click", () => setTab("people"));
 $("tab-btn-chat").addEventListener("click", () => setTab("chat"));
 
-function openSide(tab) {
-  sideEl.hidden = false; // relevante no celular (sobreposto); no desktop já é visível
+// Abre na aba pedida. Se ela já está aberta, o mesmo botão fecha o painel.
+function toggleSide(tab) {
+  const alreadyOpen = !sideEl.hidden && !$(`pane-${tab}`).hidden;
+  if (alreadyOpen) return setSideOpen(false);
+  setSideOpen(true);
   setTab(tab);
 }
+
+// --- painel lateral e modo "só as lives" ---
+const SIDE_KEY = "funnyshare.painel";
+const isPhone = window.matchMedia("(max-width: 760px)");
+
+// No computador, lembra a escolha. No celular o painel é uma gaveta e sempre começa fechado.
+function sideStartsOpen() {
+  if (isPhone.matches) return false;
+  try { return localStorage.getItem(SIDE_KEY) !== "fechado"; } catch { return true; }
+}
+
+function setSideOpen(open, { remember = true } = {}) {
+  sideEl.hidden = !open;
+  $("side-toggle").textContent = open ? "Só as lives" : "Mostrar painel";
+  if (open && !$("pane-chat").hidden) clearUnread();
+  if (remember && !isPhone.matches) {
+    try { localStorage.setItem(SIDE_KEY, open ? "aberto" : "fechado"); } catch {}
+  }
+  updateLivesOnly();
+}
+
+// Com o painel fechado e alguém ao vivo, mostra só as transmissões, no centro
+// e no maior tamanho que couber. Sem ninguém ao vivo, volta a mostrar todos.
+function updateLivesOnly() {
+  const lives = document.querySelectorAll(".tile.is-live").length;
+  const on = sideEl.hidden && !isPhone.matches && lives > 0;
+  stage.classList.toggle("lives-only", on);
+  if (on) fitLives(lives);
+}
+
+function fitLives(count) {
+  const gap = 14;
+  const width = wall.clientWidth - 36;
+  const height = wall.clientHeight - 36;
+  if (width <= 0 || height <= 0) return; // modo teatro: a grade está escondida
+  let best = 0;
+  for (let cols = 1; cols <= count; cols++) {
+    const rows = Math.ceil(count / cols);
+    const byWidth = (width - gap * (cols - 1)) / cols;
+    const byHeight = ((height - gap * (rows - 1)) / rows) * (16 / 9);
+    best = Math.max(best, Math.min(byWidth, byHeight));
+  }
+  wall.style.setProperty("--live-width", `${Math.floor(Math.max(best, 240))}px`);
+}
+
+new ResizeObserver(() => updateLivesOnly()).observe(wall);
+isPhone.addEventListener("change", () => updateLivesOnly());
 
 function setTab(tab) {
   const isPeople = tab === "people";
@@ -482,6 +533,25 @@ function rebalanceUpload() {
   for (const state of peers.values()) state.screenSenders.forEach(applyEncoding);
 }
 
+// O Chrome começa supondo 0,3 Mbps de banda e só aumenta enquanto envia dados. Com a
+// imagem quase parada ele quase não envia e fica preso em ~480x256, mesmo com internet
+// rápida. Este parâmetro (do Chrome) faz a estimativa começar perto do limite; se a
+// rede não aguentar, o controle de congestionamento reduz sozinho.
+function withStartBitrate(sdp, kbps) {
+  const param = `x-google-start-bitrate=${kbps}`;
+  return sdp.split(/(?=^m=)/m).map((section) => {
+    if (!section.startsWith("m=video")) return section;
+    const codecs = [...section.matchAll(/^a=rtpmap:(\d+) (?:H264|VP8|VP9|AV1)\/.*$/gm)];
+    for (const [line, pt] of codecs) {
+      const fmtp = new RegExp(`^a=fmtp:${pt} .*$`, "m");
+      section = fmtp.test(section)
+        ? section.replace(fmtp, (found) => `${found.trimEnd()};${param}\r`)
+        : section.replace(line, () => `${line.trimEnd()}\r\na=fmtp:${pt} ${param}\r`);
+    }
+    return section;
+  }).join("");
+}
+
 // H.264 costuma ter codificador na placa de vídeo, o que tira peso do processador
 // de quem transmite para várias pessoas. Se o navegador não tiver, segue o padrão.
 function preferHardwareCodec(pc, sender) {
@@ -550,7 +620,9 @@ async function onNegotiation(msg) {
       state.ignoreOffer = !state.polite && offerCollision;
       if (state.ignoreOffer) return;
 
-      await pc.setRemoteDescription(desc);
+      // o valor inicial fica fixo por conexão: mudá-lo depois zeraria a estimativa do Chrome
+      state.startKbps ??= Math.round((videoBitrateFor(peers.size) * 0.8) / 1000);
+      await pc.setRemoteDescription({ type: desc.type, sdp: withStartBitrate(desc.sdp, state.startKbps) });
       if (desc.type === "offer") {
         await pc.setLocalDescription();
         signal(msg.from, { type: "answer", description: pc.localDescription });
@@ -756,7 +828,7 @@ function enterStage() {
   refreshDevices();
 
   // no celular o painel começa recolhido para não cobrir a tela
-  if (window.matchMedia("(max-width: 760px)").matches) sideEl.hidden = true;
+  setSideOpen(sideStartsOpen(), { remember: false });
 }
 
 // --- mensagens de chat ---
@@ -926,7 +998,7 @@ document.addEventListener("keydown", (e) => {
 const LIMIT_REASON = {
   none: "nenhum",
   cpu: "processador de quem transmite",
-  bandwidth: "rede (upload) de quem transmite",
+  bandwidth: "estimativa de banda até esta pessoa",
   other: "outro",
 };
 const statsTimers = new Map();
@@ -964,11 +1036,12 @@ function rate(key, bytes, timestamp) {
 
 async function connectionInfo(report) {
   const pair = [...report.values()].find((s) => s.type === "candidate-pair" && s.nominated && s.state === "succeeded");
-  if (!pair) return { route: "—", rtt: "—" };
+  if (!pair) return { route: "—", rtt: "—", estimate: "—" };
   const local = report.get(pair.localCandidateId);
   const remote = report.get(pair.remoteCandidateId);
   const relayed = local?.candidateType === "relay" || remote?.candidateType === "relay";
   return {
+    estimate: pair.availableOutgoingBitrate ? (pair.availableOutgoingBitrate / 1e6).toFixed(1) + " Mbps" : "—",
     route: relayed ? "via servidor TURN" : "direta (P2P)",
     rtt: pair.currentRoundTripTime != null ? Math.round(pair.currentRoundTripTime * 1000) + " ms" : "—",
   };
@@ -1003,14 +1076,16 @@ async function senderStats() {
     const v = [...report.values()].find((s) => s.type === "outbound-rtp" && s.kind === "video");
     if (!v) continue;
     const codec = report.get(v.codecId)?.mimeType?.replace("video/", "") || "—";
-    const { route } = await connectionInfo(report);
+    const { route, estimate } = await connectionInfo(report);
     lines.push(
       `Para ${state.name}`,
       `  ${v.frameWidth || "—"}x${v.frameHeight || "—"} · ${Math.round(v.framesPerSecond || 0)} fps · ${rate(peerId + ":out", v.bytesSent, v.timestamp)}`,
       `  ${codec}${v.powerEfficientEncoder ? " (placa de vídeo)" : ""} · ${route}`,
+      `  Banda estimada: ${estimate}`,
       `  Limitado por: ${LIMIT_REASON[v.qualityLimitationReason] || v.qualityLimitationReason || "—"}`,
     );
   }
+  if (lines.length) lines.push("(imagem parada usa poucos quadros: é normal)");
   return lines.length ? lines.join("\n") : "Ninguém está assistindo ainda.";
 }
 
@@ -1207,6 +1282,7 @@ function relayout() {
       wall.appendChild(t);
     });
   }
+  updateLivesOnly();
 }
 
 // Guarda um stream recebido e revê a exibição da tela dessa pessoa.
@@ -1283,6 +1359,7 @@ function setTileLive(id, live) {
   tile.classList.toggle("is-live", live);
 
   // conta quantos estão ao vivo para a barra de status
+  updateLivesOnly();
   const liveCount = document.querySelectorAll(".tile.is-live").length;
   if (liveCount === 0 && !localStream) {
     setStatus("Conectado. Ninguém está transmitindo ainda.");
