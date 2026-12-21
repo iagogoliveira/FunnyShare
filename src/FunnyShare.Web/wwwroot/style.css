@@ -669,6 +669,22 @@ input[type="text"]:focus {
 }
 .focus-btn:hover { border-color: var(--signal); color: var(--signal); }
 
+/* picture-in-picture e tela cheia só aparecem quando há transmissão */
+.tile:not(.is-live) .pip-btn,
+.tile:not(.is-live) .fullscreen-btn,
+.no-pip .pip-btn { display: none; }
+
+/* em tela cheia, só a transmissão sobre fundo preto */
+.tile:fullscreen { border: 0; border-radius: 0; background: #000; }
+.tile:fullscreen video { width: 100%; height: 100%; object-fit: contain; }
+.tile:fullscreen .tile-label,
+.tile:fullscreen .voice-badge,
+.tile:fullscreen .live-badge,
+.tile:fullscreen .center-btn,
+.tile:fullscreen .pip-btn { display: none; }
+.tile:fullscreen .tile-top { opacity: 0; transition: opacity 0.2s; }
+.tile:fullscreen:hover .tile-top { opacity: 1; }
+
 /* botões de mudo por tela (voz e transmissão, independentes) */
 .tile-audio {
   position: absolute;

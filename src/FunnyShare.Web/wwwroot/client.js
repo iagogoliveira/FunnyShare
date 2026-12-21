@@ -58,7 +58,8 @@ const roomCodeEl = $("room-code");
 const micBtn = $("mic-btn");
 const sideEl = $("side");
 const chatMessages = $("chat-messages");
-const chatUnread = $("chat-unread");
+// o contador aparece em dois lugares: no botão do topo e na aba do painel
+const chatUnreadBadges = document.querySelectorAll(".chat-unread");
 const peopleList = $("people-list");
 const micSelect = $("mic-select");
 const spkSelect = $("spk-select");
@@ -118,7 +119,11 @@ $("chat-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const input = $("chat-input");
   const text = input.value.trim();
-  if (!text || !hub || hub.state !== signalR.HubConnectionState.Connected) return;
+  if (!text) return;
+  if (!hub || hub.state !== signalR.HubConnectionState.Connected) {
+    toast("Sem conexão com o servidor. Tentando reconectar, sua mensagem continua no campo.");
+    return;
+  }
   hub.send("Chat", text).catch(() => toast("Não consegui enviar a mensagem."));
   appendMessage(selfName, text, Date.now(), "mine");
   input.value = "";
@@ -241,6 +246,12 @@ async function connect() {
   if (hub) return; // já está conectando
   const connection = new signalR.HubConnectionBuilder()
     .withUrl("/hubs/room", { transport: signalR.HttpTransportType.WebSockets })
+    // O Render reinicia o servidor em publicações e no plano gratuito. Tenta voltar
+    // sozinho: na hora, depois a cada poucos segundos, e no máximo a cada 30 s.
+    .withAutomaticReconnect({
+      nextRetryDelayInMilliseconds: ({ previousRetryCount }) =>
+        [0, 2000, 5000, 10000][previousRetryCount] ?? 30000,
+    })
     .configureLogging(signalR.LogLevel.Warning)
     .build();
   hub = connection;
@@ -263,8 +274,25 @@ async function connect() {
   connection.on("Signal", whenJoined((from, message) =>
     onNegotiation({ ...message, from: from.id, name: from.name })));
 
+  connection.onreconnecting(() => {
+    setStatus("Conexão perdida. Reconectando…");
+  });
+
+  // A conexão volta com outro id e o servidor pode ter reiniciado sem lembrar
+  // da sala. Por isso refaz tudo: desfaz os pares antigos e entra de novo.
+  connection.onreconnected(async () => {
+    resetRoomForRejoin();
+    try {
+      await connection.send("Join", roomId, selfName);
+      setStatus("Conexão restabelecida.");
+    } catch {
+      toast("Não consegui voltar para a sala. Recarregue a página.");
+    }
+  });
+
   connection.onclose(() => {
     setStatus("Conexão encerrada. Recarregue para voltar.");
+    toast("A conexão com o servidor caiu. Recarregue a página para voltar.");
   });
 
   try {
@@ -276,12 +304,35 @@ async function connect() {
   }
 }
 
+let rejoining = false;
+
+function resetRoomForRejoin() {
+  rejoining = true;
+  [...peers.keys()].forEach(removePeer);
+  document.querySelector(`[data-tile="${selfId}"]`)?.remove();
+  document.querySelector(`[data-person="${selfId}"]`)?.remove();
+  if (focusedId === selfId) focusedId = null;
+  selfId = null;
+  relayout();
+}
+
 function onJoined(id, others) {
   selfId = id;
-  enterStage();
+  if (rejoining) {
+    rejoining = false;
+    appendSystem("Você voltou para a sala");
+  } else {
+    enterStage();
+  }
   addTile(selfId, selfName, true);
+  // restaura o que eu já estava transmitindo antes da queda
+  if (localStream) {
+    attachStream(selfId, localStream, true);
+    setTileLive(selfId, true);
+  }
+  if (voiceOn) updateSelfVoice();
   others.forEach((p) => {
-    ensurePeer(p.id, p.name);
+    ensurePeer(p.id, p.name, { waitForOffer: true });
     addTile(p.id, p.name, false);
   });
   updateCount();
@@ -312,7 +363,10 @@ function signal(target, message) {
 }
 
 // --- criação de conexões (perfect negotiation) ---
-function ensurePeer(peerId, name) {
+// Quem chega na sala só envia tela e voz depois da primeira oferta de quem já
+// estava lá. Se os dois oferecessem juntos, o Chrome pode estragar a conexão ao
+// descartar uma das ofertas, e a tela de um não chega para o outro.
+function ensurePeer(peerId, name, { waitForOffer = false } = {}) {
   if (peers.has(peerId)) return peers.get(peerId);
 
   const pc = new RTCPeerConnection(ICE);
@@ -325,20 +379,12 @@ function ensurePeer(peerId, name) {
     screenSenders: [],
     micSender: null,
     streams: new Map(), // streamId -> MediaStream (recebidos)
+    waitingForOffer: waitForOffer,
+    failedOffers: 0,
   };
   peers.set(peerId, state);
 
-  pc.onnegotiationneeded = async () => {
-    try {
-      state.makingOffer = true;
-      await pc.setLocalDescription();
-      signal(peerId, { type: "offer", description: pc.localDescription });
-    } catch (err) {
-      console.error("negotiation", err);
-    } finally {
-      state.makingOffer = false;
-    }
-  };
+  pc.onnegotiationneeded = () => makeOffer(peerId, state);
 
   pc.onicecandidate = ({ candidate }) => {
     if (candidate) signal(peerId, { type: "ice-candidate", candidate });
@@ -363,16 +409,51 @@ function ensurePeer(peerId, name) {
     }
   };
 
+  if (waitForOffer) return state;
+
   // se eu já estou transmitindo / no áudio, envia para o novo par
   addScreenTracksToPeer(state);
   addMicTrackToPeer(state);
+  // sem nada para enviar, oferece mesmo assim, para quem chegou poder responder
+  if (!state.screenSenders.length && !state.micSender) makeOffer(peerId, state);
 
   return state;
 }
 
+async function makeOffer(peerId, state) {
+  const { pc } = state;
+  try {
+    state.makingOffer = true;
+    await pc.setLocalDescription();
+    signal(peerId, { type: "offer", description: pc.localDescription });
+    state.failedOffers = 0;
+  } catch (err) {
+    state.failedOffers += 1;
+    console.error("negotiation", err);
+  } finally {
+    state.makingOffer = false;
+    // se esta oferta foi descartada no meio por uma colisão, confere o que ficou
+    setTimeout(() => renegotiateIfPending(peerId, state), 0);
+  }
+}
+
+// Quando os dois lados oferecem ao mesmo tempo, o lado educado descarta a própria
+// oferta. O Chrome nem sempre avisa de novo que ficou faixa sem negociar, e aí a
+// tela ou a voz não chegam. Depois de cada troca, confere e renegocia se preciso.
+function renegotiateIfPending(peerId, state) {
+  const { pc } = state;
+  if (pc.signalingState !== "stable" || state.makingOffer || pc.connectionState === "closed") return;
+  if (state.waitingForOffer || state.failedOffers >= 3) return; // não insiste sem fim
+  const pending = pc.getTransceivers().some((t) =>
+    !t.stopped && t.sender.track &&
+    (!t.currentDirection || t.currentDirection === "recvonly" || t.currentDirection === "inactive"));
+  if (pending) makeOffer(peerId, state);
+}
+
 // --- envio de faixas (rastreadas por origem) ---
+// Enquanto espera a primeira oferta, não envia nada: as faixas entram depois dela.
 function addScreenTracksToPeer(state) {
-  if (!localStream) return;
+  if (!localStream || state.waitingForOffer) return;
   localStream.getTracks().forEach((t) => {
     const sender = state.pc.addTrack(t, localStream);
     state.screenSenders.push(sender);
@@ -408,7 +489,7 @@ function removeScreenTracksFromPeer(state) {
 }
 
 function addMicTrackToPeer(state) {
-  if (!micStream) return;
+  if (!micStream || state.waitingForOffer) return;
   const t = micStream.getAudioTracks()[0];
   if (t) state.micSender = state.pc.addTrack(t, micStream);
 }
@@ -421,7 +502,7 @@ function removeMicTrackFromPeer(state) {
 }
 
 async function onNegotiation(msg) {
-  const state = ensurePeer(msg.from, msg.name || "Anônimo");
+  const state = ensurePeer(msg.from, msg.name || "Anônimo", { waitForOffer: true });
   const { pc } = state;
 
   try {
@@ -438,7 +519,13 @@ async function onNegotiation(msg) {
       if (desc.type === "offer") {
         await pc.setLocalDescription();
         signal(msg.from, { type: "answer", description: pc.localDescription });
+        if (state.waitingForOffer) {
+          state.waitingForOffer = false;
+          addScreenTracksToPeer(state);
+          addMicTrackToPeer(state);
+        }
       }
+      setTimeout(() => renegotiateIfPending(msg.from, state), 0);
     } else if (msg.type === "ice-candidate") {
       try {
         await pc.addIceCandidate(msg.candidate);
@@ -458,6 +545,7 @@ function removePeer(peerId) {
     peers.delete(peerId);
   }
   const tile = document.querySelector(`[data-tile="${peerId}"]`);
+  closeViewersOf(tile);
   if (tile) tile.remove();
   const row = document.querySelector(`[data-person="${peerId}"]`);
   if (row) row.remove();
@@ -670,13 +758,15 @@ function formatTime(ts) {
 
 function bumpUnread() {
   unread += 1;
-  chatUnread.textContent = unread > 99 ? "99+" : String(unread);
-  chatUnread.hidden = false;
+  chatUnreadBadges.forEach((badge) => {
+    badge.textContent = unread > 99 ? "99+" : String(unread);
+    badge.hidden = false;
+  });
 }
 
 function clearUnread() {
   unread = 0;
-  chatUnread.hidden = true;
+  chatUnreadBadges.forEach((badge) => { badge.hidden = true; });
 }
 
 function initials(name) {
@@ -698,7 +788,10 @@ function addTile(id, name, isSelf) {
     ${isSelf ? "" : '<audio class="voice-sink" autoplay hidden></audio>'}
     <div class="tile-top">
       <div class="live-badge">● AO VIVO</div>
-      <button class="focus-btn" title="Centralizar tela">⛶</button>
+      ${isSelf ? "" : `
+      <button class="focus-btn pip-btn" title="Picture-in-picture: assistir numa janela flutuante" aria-label="Picture-in-picture">⧉</button>
+      <button class="focus-btn fullscreen-btn" title="Tela cheia (Esc para sair)" aria-label="Tela cheia">⤢</button>`}
+      <button class="focus-btn center-btn" title="Centralizar tela">⛶</button>
     </div>
     <div class="tile-label">
       <span>${escapeHtml(name)}</span>
@@ -707,14 +800,57 @@ function addTile(id, name, isSelf) {
     <div class="voice-badge">🎙️ no áudio</div>
   `;
   wall.appendChild(tile);
-  tile.querySelector(".focus-btn").addEventListener("click", (e) => {
+  tile.querySelector(".center-btn").addEventListener("click", (e) => {
     e.stopPropagation();
     toggleFocus(id);
   });
+  if (!isSelf) {
+    const video = tile.querySelector("video");
+    tile.querySelector(".pip-btn").addEventListener("click", (e) => {
+      e.stopPropagation();
+      togglePictureInPicture(video);
+    });
+    tile.querySelector(".fullscreen-btn").addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleFullscreen(tile, video);
+    });
+    video.addEventListener("dblclick", () => toggleFullscreen(tile, video));
+  }
 
   renderParticipant(id, name, isSelf);
   applyOutputDevice(tile);
   relayout();
+}
+
+// --- picture-in-picture e tela cheia ---
+const pipSupported = "pictureInPictureEnabled" in document && document.pictureInPictureEnabled;
+if (!pipSupported) document.documentElement.classList.add("no-pip");
+
+async function togglePictureInPicture(video) {
+  try {
+    if (document.pictureInPictureElement === video) await document.exitPictureInPicture();
+    else await video.requestPictureInPicture();
+  } catch {
+    toast("Não consegui abrir o picture-in-picture neste navegador.");
+  }
+}
+
+async function toggleFullscreen(tile, video) {
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else if (tile.requestFullscreen) await tile.requestFullscreen();
+    else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen(); // iPhone
+  } catch {
+    toast("Não consegui abrir a tela cheia neste navegador.");
+  }
+}
+
+// Fecha a janela flutuante e a tela cheia quando a transmissão daquela tela acaba.
+function closeViewersOf(tile) {
+  if (!tile) return;
+  const video = tile.querySelector("video");
+  if (document.pictureInPictureElement === video) document.exitPictureInPicture().catch(() => {});
+  if (document.fullscreenElement === tile) document.exitFullscreen().catch(() => {});
 }
 
 // --- coluna de participantes (controles separados das telas) ---
@@ -824,7 +960,7 @@ function relayout() {
       const focused = t.dataset.tile === focusedId;
       t.classList.toggle("focused", focused);
       t.classList.toggle("thumb", !focused);
-      const btn = t.querySelector(".focus-btn");
+      const btn = t.querySelector(".center-btn");
       if (btn) {
         btn.textContent = focused ? "🡼" : "⛶";
         btn.title = focused ? "Voltar à grade" : "Centralizar tela";
@@ -837,7 +973,7 @@ function relayout() {
     wall.hidden = false;
     tiles.forEach((t) => {
       t.classList.remove("focused", "thumb");
-      const btn = t.querySelector(".focus-btn");
+      const btn = t.querySelector(".center-btn");
       if (btn) {
         btn.textContent = "⛶";
         btn.title = "Centralizar tela";
@@ -889,6 +1025,7 @@ function updateTileMedia(peerId) {
   if (audio && audio.srcObject !== (voiceStream || null)) audio.srcObject = voiceStream || null;
   applyOutputDevice(tile);
 
+  if (!hasScreenVideo) closeViewersOf(tile);
   video.hidden = !hasScreenVideo;
   empty.style.display = hasScreenVideo ? "none" : "";
   setTileLive(peerId, hasScreenVideo);

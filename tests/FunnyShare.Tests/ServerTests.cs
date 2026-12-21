@@ -8,7 +8,7 @@ namespace FunnyShare.Tests;
 /// <summary>Sobe o servidor real em uma porta livre.</summary>
 public sealed class ServerTests : IAsyncLifetime
 {
-    private readonly WebApplication _app = FunnyShareApp.Create([],
+    private readonly WebApplication _app = FunnyShareApp.Create(["--contentRoot", AppContext.BaseDirectory],
         builder => builder.WebHost.UseUrls("http://127.0.0.1:0"));
 
     private readonly HttpClient _http = new();
@@ -35,6 +35,18 @@ public sealed class ServerTests : IAsyncLifetime
         Assert.Equal("DENY", response.Headers.GetValues("X-Frame-Options").Single());
         Assert.Equal("nosniff", response.Headers.GetValues("X-Content-Type-Options").Single());
         Assert.False(response.Headers.Contains("Server"));
+    }
+
+    [Theory]
+    [InlineData("/")]
+    [InlineData("/client.js")]
+    [InlineData("/style.css")]
+    public async Task Pagina_e_scripts_sao_revalidados_a_cada_acesso(string path)
+    {
+        using var response = await _http.GetAsync(path);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.True(response.Headers.CacheControl!.NoCache);
     }
 
     [Fact]

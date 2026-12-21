@@ -4,6 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>FunnyShare — compartilhamento de tela ao vivo</title>
+  <link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48" />
+  <link rel="icon" type="image/png" href="icon-192.png" sizes="192x192" />
+  <link rel="apple-touch-icon" href="apple-touch-icon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" />
@@ -50,7 +53,7 @@
         <span id="people-count" class="people-count">1 na sala</span>
         <button id="people-toggle" class="ghost-btn">Pessoas</button>
         <button id="chat-toggle" class="ghost-btn">
-          Chat <span id="chat-unread" class="chat-unread" hidden>0</span>
+          Chat <span class="chat-unread" hidden>0</span>
         </button>
         <button id="copy-btn" class="ghost-btn">Copiar convite</button>
         <button id="leave-btn" class="leave-btn">Sair</button>
@@ -73,7 +76,7 @@
           <div class="side-tabs">
             <button id="tab-btn-people" class="side-tab active" data-tab="people">Pessoas</button>
             <button id="tab-btn-chat" class="side-tab" data-tab="chat">
-              Chat <span id="chat-unread" class="chat-unread" hidden>0</span>
+              Chat <span class="chat-unread" hidden>0</span>
             </button>
           </div>
           <button id="side-close" class="chat-close" aria-label="Fechar painel">✕</button>
