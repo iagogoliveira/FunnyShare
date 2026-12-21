@@ -18,6 +18,11 @@
     <Using Include="Xunit" />
   </ItemGroup>
 
+  <!-- os testes de servidor também servem a página, então ela vai junto para a saída -->
+  <ItemGroup>
+    <Content Include="..\..\src\FunnyShare.Web\wwwroot\**" LinkBase="wwwroot" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\..\src\FunnyShare.Web\FunnyShare.Web.csproj" />
   </ItemGroup>

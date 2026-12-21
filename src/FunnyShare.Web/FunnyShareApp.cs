@@ -71,7 +71,18 @@ public static class FunnyShareApp
             hub => hub.UseMiddleware<SameOriginMiddleware>());
 
         app.UseDefaultFiles();
-        app.UseStaticFiles();
+        // Página, scripts e estilos são revalidados em todo acesso: depois de uma
+        // publicação, um F5 já traz a versão nova. Se nada mudou, o navegador recebe
+        // só um 304 vazio. Imagens podem ficar guardadas por um dia.
+        app.UseStaticFiles(new StaticFileOptions
+        {
+            OnPrepareResponse = context =>
+            {
+                var extension = Path.GetExtension(context.File.Name);
+                context.Context.Response.Headers.CacheControl =
+                    extension is ".png" or ".ico" ? "public, max-age=86400" : "no-cache";
+            },
+        });
 
         app.MapHub<RoomHub>(HubPath, options => options.Transports = HttpTransportType.WebSockets);
         app.MapGet("/healthz", () => Results.Ok(new { status = "ok" }));
