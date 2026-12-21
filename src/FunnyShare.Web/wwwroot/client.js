@@ -9,7 +9,7 @@ const ICE = {
 
 // A transmissão é pensada para jogos e filmes: prioriza fluidez (60 fps)
 // e, quando a rede aperta, reduz a resolução em vez de perder quadros.
-const VIDEO = { hint: "motion", degradation: "maintain-framerate", maxFramerate: 60 };
+const VIDEO = { degradation: "maintain-framerate", maxFramerate: 60 };
 
 // A sala é uma malha: quem transmite envia uma cópia para cada pessoa. Por isso o
 // upload total é dividido entre os espectadores, em vez de 8 Mbps fixos por cópia
@@ -447,6 +447,8 @@ function ensurePeer(peerId, name, { waitForOffer = false } = {}) {
     streams: new Map(), // streamId -> MediaStream (recebidos)
     waitingForOffer: waitForOffer,
     failedOffers: 0,
+    restarts: 0,
+    blankSince: 0,
   };
   peers.set(peerId, state);
 
@@ -521,9 +523,9 @@ function renegotiateIfPending(peerId, state) {
 function addScreenTracksToPeer(state) {
   if (!localStream || state.waitingForOffer) return;
   localStream.getTracks().forEach((t) => {
-    const sender = state.pc.addTrack(t, localStream);
+    const track = t.kind === "video" && screenSource ? screenSource.track : t;
+    const sender = state.pc.addTrack(track, localStream);
     state.screenSenders.push(sender);
-    if (t.kind === "video") preferHardwareCodec(state.pc, sender);
   });
   rebalanceUpload();
 }
@@ -545,25 +547,11 @@ function withStartBitrate(sdp, kbps) {
     for (const [line, pt] of codecs) {
       const fmtp = new RegExp(`^a=fmtp:${pt} .*$`, "m");
       section = fmtp.test(section)
-        ? section.replace(fmtp, (found) => `${found.trimEnd()};${param}\r`)
-        : section.replace(line, () => `${line.trimEnd()}\r\na=fmtp:${pt} ${param}\r`);
+        ? section.replace(fmtp, (found) => `${found};${param}`)
+        : section.replace(line, () => `${line}\r\na=fmtp:${pt} ${param}`);
     }
     return section;
   }).join("");
-}
-
-// H.264 costuma ter codificador na placa de vídeo, o que tira peso do processador
-// de quem transmite para várias pessoas. Se o navegador não tiver, segue o padrão.
-function preferHardwareCodec(pc, sender) {
-  const transceiver = pc.getTransceivers().find((t) => t.sender === sender);
-  const caps = window.RTCRtpSender && RTCRtpSender.getCapabilities && RTCRtpSender.getCapabilities("video");
-  if (!transceiver || !transceiver.setCodecPreferences || !caps) return;
-  const h264 = caps.codecs.filter((c) => c.mimeType === "video/H264");
-  if (!h264.length) return;
-  // perfis "baseline/constrained" primeiro: são os que as placas mais suportam
-  h264.sort((a, b) => Number(/42e0|42001f/.test(b.sdpFmtpLine || "")) - Number(/42e0|42001f/.test(a.sdpFmtpLine || "")));
-  const rest = caps.codecs.filter((c) => c.mimeType !== "video/H264");
-  try { transceiver.setCodecPreferences([...h264, ...rest]); } catch {}
 }
 
 // Ajusta o encoder das faixas da transmissão.
@@ -576,6 +564,11 @@ async function applyEncoding(sender) {
     if (kind === "video") {
       params.encodings[0].maxFramerate = VIDEO.maxFramerate;
       params.encodings[0].maxBitrate = videoBitrateFor(peers.size);
+      // Uma cópia é codificada por espectador. Em jogos com 3 ou mais pessoas vendo,
+      // 720p mantém a fluidez e fica mais limpo do que 1080p com pouco bitrate.
+      const height = sender.track.getSettings().height || 0;
+      const reduce = sender.track.contentHint === "motion" && peers.size >= 3 && height > 720;
+      params.encodings[0].scaleResolutionDownBy = reduce ? height / 720 : 1;
       if ("degradationPreference" in params) params.degradationPreference = VIDEO.degradation;
     } else {
       params.encodings[0].maxBitrate = SCREEN_AUDIO_BITRATE;
@@ -606,7 +599,40 @@ function removeMicTrackFromPeer(state) {
   }
 }
 
+// Fecha a conexão com uma pessoa e abre outra, sem ninguém precisar sair da sala.
+function recreatePeer(peerId, waitForOffer) {
+  const old = peers.get(peerId);
+  if (!old) return;
+  old.pc.close();
+  peers.delete(peerId);
+  const state = ensurePeer(peerId, old.name, { waitForOffer });
+  state.restarts = old.restarts + 1;
+  updateTileMedia(peerId);
+}
+
+// Se alguém está transmitindo e nenhum quadro foi exibido em alguns segundos,
+// refaz a conexão com essa pessoa (no máximo 3 vezes).
+setInterval(async () => {
+  for (const [peerId, state] of [...peers]) {
+    const receiver = state.pc.getReceivers().find((r) => r.track.kind === "video" && isScreenLive(state, r.track));
+    if (!receiver) { state.blankSince = 0; continue; }
+    const report = await receiver.getStats();
+    const decoded = [...report.values()].find((s) => s.type === "inbound-rtp")?.framesDecoded || 0;
+    if (peers.get(peerId) !== state) continue;
+    if (decoded > 0) { state.blankSince = 0; state.restarts = 0; continue; }
+    state.blankSince ||= Date.now();
+    if (Date.now() - state.blankSince < 4000 || state.restarts >= 3) continue;
+    console.warn("sem imagem, refazendo a conexão com", peerId);
+    recreatePeer(peerId, true);
+    signal(peerId, { type: "restart" });
+  }
+}, 1000);
+
+const isScreenLive = (state, track) =>
+  track.readyState === "live" && [...state.streams.values()].some((s) => s.getTracks().includes(track));
+
 async function onNegotiation(msg) {
+  if (msg.type === "restart") return recreatePeer(msg.from, false);
   const state = ensurePeer(msg.from, msg.name || "Anônimo", { waitForOffer: true });
   const { pc } = state;
 
@@ -665,6 +691,92 @@ function removePeer(peerId) {
 
 // --- compartilhamento de tela ---
 
+// Com a tela parada, a captura do Windows não gera quadros novos. O primeiro quadro sai
+// antes de a conexão ficar pronta, se perde, e quem já estava na sala fica vendo preto.
+// Por isso há duas fontes de vídeo para os espectadores:
+// - tela parada: uma faixa que reenvia o último quadro a cada 500 ms;
+// - tela em movimento (jogo, filme): a captura direta, sem intermediário.
+// A contagem usa os quadros da captura, e não o <video>, porque funciona com a aba em
+// segundo plano, que é o normal para quem está jogando.
+const STILL_REPEAT_MS = 500;
+const MOVING_FPS = 10;
+let screenSource = null; // { track, stop }
+
+function createScreenSource(raw) {
+  if (!window.MediaStreamTrackProcessor || !window.MediaStreamTrackGenerator) {
+    raw.contentHint = "motion";
+    return { track: raw, stop() {} };
+  }
+  raw.contentHint = "motion";
+  const input = raw.clone();
+  const reader = new MediaStreamTrackProcessor({ track: input }).readable.getReader();
+  const generator = new MediaStreamTrackGenerator({ kind: "video" });
+  generator.contentHint = "detail";
+  const writer = generator.writable.getWriter();
+
+  const source = { track: generator, stop };
+  let last = null;
+  let lastAt = 0;
+  let frames = 0;
+  let stillFor = 0;
+  let stopped = false;
+
+  const send = (frame) => {
+    if (writer.desiredSize > 0) writer.write(frame).catch(() => frame.close());
+    else frame.close();
+  };
+
+  const use = (track) => {
+    if (source.track === track) return;
+    source.track = track;
+    for (const state of peers.values()) {
+      const sender = state.screenSenders.find((s) => s.track && s.track.kind === "video");
+      if (sender) sender.replaceTrack(track).then(() => applyEncoding(sender)).catch(() => {});
+    }
+  };
+
+  (async () => {
+    while (!stopped) {
+      const { value: frame, done } = await reader.read();
+      if (done) break;
+      frames += 1;
+      last?.close();
+      last = null;
+      if (stopped) { frame.close(); break; }
+      last = frame;
+      lastAt = performance.now();
+      if (source.track === generator) send(frame.clone());
+    }
+  })().catch(() => {});
+
+  const repeat = setInterval(() => {
+    const idle = performance.now() - lastAt;
+    if (source.track !== generator || !last || idle < STILL_REPEAT_MS - 50) return;
+    send(new VideoFrame(last, { timestamp: last.timestamp + Math.round(idle * 1000) }));
+  }, STILL_REPEAT_MS);
+
+  const measure = setInterval(() => {
+    const moving = frames >= MOVING_FPS;
+    frames = 0;
+    stillFor = moving ? 0 : stillFor + 1;
+    if (moving) use(raw);
+    else if (stillFor >= 2) use(generator);
+  }, 1000);
+
+  function stop() {
+    if (stopped) return;
+    stopped = true;
+    clearInterval(repeat);
+    clearInterval(measure);
+    reader.cancel().catch(() => {});
+    writer.close().catch(() => {});
+    input.stop();
+    last?.close();
+    last = null;
+  }
+  return source;
+}
+
 // Na tela inteira sem restrictOwnAudio, as vozes da sala vão junto na transmissão.
 function warnIfVoicesCanLeak(videoTrack, audioTrack) {
   if (!audioTrack || !videoTrack) return;
@@ -683,7 +795,7 @@ async function startSharing() {
   }
 
   const vt = localStream.getVideoTracks()[0];
-  if (vt && "contentHint" in vt) vt.contentHint = VIDEO.hint;
+  screenSource = vt ? createScreenSource(vt) : null;
   const at = localStream.getAudioTracks()[0];
   if (at && "contentHint" in at) at.contentHint = "music";
   warnIfVoicesCanLeak(vt, at);
@@ -797,6 +909,8 @@ function updateSelfVoice() {
 }
 
 function stopSharing() {
+  screenSource?.stop();
+  screenSource = null;
   if (!localStream) return;
 
   for (const state of peers.values()) removeScreenTracksFromPeer(state);
@@ -1297,6 +1411,17 @@ function registerInboundStream(peerId, stream) {
   updateTileMedia(peerId);
 }
 
+// Alguns navegadores bloqueiam vídeo com som que começa sozinho e deixam tudo preto.
+// Nesse caso toca sem som e avisa como ligar.
+function playScreen(video, peerId) {
+  video.play().catch((err) => {
+    if (err.name !== "NotAllowedError") return;
+    setScreenVolume(peerId, video.volume, true);
+    video.play().catch(() => {});
+    toast("Seu navegador bloqueou o som. Clique no alto-falante da transmissão para ligar.");
+  });
+}
+
 // Separa tela (stream com vídeo) de voz (stream só de áudio) e liga cada
 // uma no seu próprio elemento; os controles ficam na coluna de participantes.
 function updateTileMedia(peerId) {
@@ -1323,7 +1448,10 @@ function updateTileMedia(peerId) {
   const hasScreenAudio = !!screenStream && screenStream.getAudioTracks().some(live);
   const hasVoice = !!voiceStream;
 
-  if (video.srcObject !== (screenStream || null)) video.srcObject = screenStream || null;
+  if (video.srcObject !== (screenStream || null)) {
+    video.srcObject = screenStream || null;
+    if (screenStream) playScreen(video, peerId);
+  }
   if (audio && audio.srcObject !== (voiceStream || null)) audio.srcObject = voiceStream || null;
   applyOutputDevice(tile);
 
