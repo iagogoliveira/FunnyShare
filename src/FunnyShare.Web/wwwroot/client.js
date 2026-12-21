@@ -7,14 +7,29 @@ const ICE = {
   ],
 };
 
-// Perfis de qualidade da transmissão. "motion" prioriza fluidez (filmes/jogos),
-// "detail" prioriza nitidez (texto), "balanced" fica no meio.
-const QUALITY = {
-  motion:   { hint: "motion", degradation: "maintain-framerate",  maxFramerate: 60, maxBitrate: 8_000_000 },
-  balanced: { hint: "",       degradation: "balanced",            maxFramerate: 30, maxBitrate: 4_000_000 },
-  detail:   { hint: "detail", degradation: "maintain-resolution", maxFramerate: 15, maxBitrate: 2_500_000 },
+// A transmissão é pensada para jogos e filmes: prioriza fluidez (60 fps)
+// e, quando a rede aperta, reduz a resolução em vez de perder quadros.
+const VIDEO = { hint: "motion", degradation: "maintain-framerate", maxFramerate: 60, maxBitrate: 8_000_000 };
+const SCREEN_AUDIO_BITRATE = 128_000;
+
+// Pede só o som do que está sendo transmitido:
+// - janela: o som daquele aplicativo (Chrome 141+), não o do PC inteiro;
+// - tela inteira: o som do PC, mas sem as vozes da própria sala (restrictOwnAudio),
+//   para ninguém ouvir eco de si mesmo.
+// O processamento de voz fica desligado porque estraga música e efeitos de jogo.
+const DISPLAY_MEDIA = {
+  video: { frameRate: { ideal: 60 }, displaySurface: "window" },
+  audio: {
+    restrictOwnAudio: true,
+    suppressLocalAudioPlayback: false,
+    echoCancellation: false,
+    noiseSuppression: false,
+    autoGainControl: false,
+  },
+  windowAudio: "window",
+  systemAudio: "include",
+  selfBrowserSurface: "exclude",
 };
-let shareMode = "balanced";
 
 // --- estado ---
 let hub = null; // conexão SignalR com o servidor
@@ -96,15 +111,6 @@ $("copy-btn").addEventListener("click", () => {
 shareBtn.addEventListener("click", () => {
   if (localStream) stopSharing();
   else startSharing();
-});
-
-$("quality-select").addEventListener("change", (e) => {
-  shareMode = e.target.value;
-  applyQuality();
-  if (localStream) {
-    const label = { motion: "fluidez (filmes/jogos)", balanced: "equilíbrio", detail: "nitidez (texto)" }[shareMode];
-    toast(`Qualidade: ${label}.`);
-  }
 });
 
 // --- chat ---
@@ -370,34 +376,27 @@ function addScreenTracksToPeer(state) {
   localStream.getTracks().forEach((t) => {
     const sender = state.pc.addTrack(t, localStream);
     state.screenSenders.push(sender);
-    if (t.kind === "video") applyEncoding(sender);
+    applyEncoding(sender);
   });
 }
 
-// Ajusta o encoder de uma faixa de vídeo conforme o perfil escolhido.
+// Ajusta o encoder das faixas da transmissão.
 async function applyEncoding(sender) {
-  if (!sender || !sender.track || sender.track.kind !== "video") return;
-  const q = QUALITY[shareMode];
+  const kind = sender && sender.track && sender.track.kind;
+  if (!kind) return;
   try {
     const params = sender.getParameters();
     if (!params.encodings || !params.encodings.length) params.encodings = [{}];
-    params.encodings[0].maxFramerate = q.maxFramerate;
-    params.encodings[0].maxBitrate = q.maxBitrate;
-    if ("degradationPreference" in params) params.degradationPreference = q.degradation;
+    if (kind === "video") {
+      params.encodings[0].maxFramerate = VIDEO.maxFramerate;
+      params.encodings[0].maxBitrate = VIDEO.maxBitrate;
+      if ("degradationPreference" in params) params.degradationPreference = VIDEO.degradation;
+    } else {
+      params.encodings[0].maxBitrate = SCREEN_AUDIO_BITRATE;
+    }
     await sender.setParameters(params);
   } catch {
     // alguns navegadores restringem certos campos; ignora sem quebrar
-  }
-}
-
-// Aplica o perfil atual à captura local e a todos os envios.
-function applyQuality() {
-  if (localStream) {
-    const vt = localStream.getVideoTracks()[0];
-    if (vt && "contentHint" in vt) vt.contentHint = QUALITY[shareMode].hint;
-  }
-  for (const state of peers.values()) {
-    state.screenSenders.forEach(applyEncoding);
   }
 }
 
@@ -467,19 +466,29 @@ function removePeer(peerId) {
 }
 
 // --- compartilhamento de tela ---
+
+// Na tela inteira sem restrictOwnAudio, as vozes da sala vão junto na transmissão.
+function warnIfVoicesCanLeak(videoTrack, audioTrack) {
+  if (!audioTrack || !videoTrack) return;
+  const surface = videoTrack.getSettings().displaySurface;
+  const filtered = audioTrack.getSettings().restrictOwnAudio === true;
+  if (surface === "monitor" && !filtered) {
+    toast("Seu navegador vai transmitir todo o som do PC. Para enviar só o do jogo, compartilhe a janela dele.");
+  }
+}
+
 async function startSharing() {
   try {
-    localStream = await navigator.mediaDevices.getDisplayMedia({
-      video: { frameRate: { ideal: 60 } },
-      audio: true,
-    });
+    localStream = await navigator.mediaDevices.getDisplayMedia(DISPLAY_MEDIA);
   } catch {
     return; // usuário cancelou
   }
 
-  // aplica o perfil de qualidade (contentHint) à faixa de tela
   const vt = localStream.getVideoTracks()[0];
-  if (vt && "contentHint" in vt) vt.contentHint = QUALITY[shareMode].hint;
+  if (vt && "contentHint" in vt) vt.contentHint = VIDEO.hint;
+  const at = localStream.getAudioTracks()[0];
+  if (at && "contentHint" in at) at.contentHint = "music";
+  warnIfVoicesCanLeak(vt, at);
 
   // se o usuário parar pela barra do navegador
   vt.addEventListener("ended", stopSharing);

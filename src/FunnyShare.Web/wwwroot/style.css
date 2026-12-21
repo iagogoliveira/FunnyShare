@@ -588,24 +588,6 @@ input[type="text"]:focus {
 .share-btn.sharing { background: var(--live); color: #fff; }
 .share-icon { font-size: 15px; }
 
-.quality-pick {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--muted);
-}
-.quality-pick select {
-  background: var(--panel-2);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 9px 10px;
-  color: var(--text);
-  font-size: 13px;
-  font-family: inherit;
-  cursor: pointer;
-}
-.quality-pick select:focus { outline: none; border-color: var(--signal); }
 
 .mic-btn {
   display: inline-flex;
@@ -778,9 +760,7 @@ input[type="text"]:focus {
   /* controles: ação principal em destaque, resto dividindo a linha */
   .controls { gap: 8px; }
   .share-btn { flex: 1 1 100%; justify-content: center; }
-  .quality-pick { flex: 1 1 100%; }
-  .quality-pick select { flex: 1; }
-  .mic-btn, .voice-btn { flex: 1 1 auto; justify-content: center; }
+      .mic-btn, .voice-btn { flex: 1 1 auto; justify-content: center; }
   .status-line { flex: 1 1 100%; width: 100%; text-align: center; }
 
   /* alvos de toque maiores e sem zoom automático no iOS */
@@ -788,8 +768,7 @@ input[type="text"]:focus {
   input[type="text"],
   .chat-form input,
   .setting select,
-  .quality-pick select { font-size: 16px; }
-}
+  }
 
 /* celulares estreitos */
 @media (max-width: 380px) {
