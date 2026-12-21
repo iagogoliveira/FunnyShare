@@ -17,7 +17,7 @@ const QUALITY = {
 let shareMode = "balanced";
 
 // --- estado ---
-let ws = null;
+let hub = null; // conexão SignalR com o servidor
 let selfId = null;
 let selfName = "";
 let roomId = "";
@@ -112,8 +112,8 @@ $("chat-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const input = $("chat-input");
   const text = input.value.trim();
-  if (!text || !ws || ws.readyState !== WebSocket.OPEN) return;
-  ws.send(JSON.stringify({ type: "chat", text }));
+  if (!text || !hub || hub.state !== signalR.HubConnectionState.Connected) return;
+  hub.send("Chat", text).catch(() => toast("Não consegui enviar a mensagem."));
   appendMessage(selfName, text, Date.now(), "mine");
   input.value = "";
   input.focus();
@@ -231,65 +231,78 @@ $("voice-btn").addEventListener("click", () => {
 $("voice-mute").addEventListener("click", toggleVoiceMute);
 
 // --- sinalização ---
-function connect() {
-  const proto = location.protocol === "https:" ? "wss" : "ws";
-  ws = new WebSocket(`${proto}://${location.host}`);
+async function connect() {
+  if (hub) return; // já está conectando
+  const connection = new signalR.HubConnectionBuilder()
+    .withUrl("/hubs/room", { transport: signalR.HttpTransportType.WebSockets })
+    .configureLogging(signalR.LogLevel.Warning)
+    .build();
+  hub = connection;
 
-  ws.addEventListener("open", () => {
-    ws.send(JSON.stringify({ type: "join", room: roomId, name: selfName }));
+  // Outra pessoa pode entrar antes de o "Joined" chegar. Nesse caso, guarda os
+  // eventos e processa depois, porque a negociação depende do selfId.
+  const pending = [];
+  const whenJoined = (handler) => (...args) => {
+    if (selfId) handler(...args);
+    else pending.push(() => handler(...args));
+  };
+
+  connection.on("Joined", (id, others) => {
+    onJoined(id, others);
+    pending.splice(0).forEach((run) => run());
   });
+  connection.on("PeerJoined", whenJoined(onPeerJoined));
+  connection.on("PeerLeft", whenJoined(onPeerLeft));
+  connection.on("Chat", whenJoined(onChat));
+  connection.on("Signal", whenJoined((from, message) =>
+    onNegotiation({ ...message, from: from.id, name: from.name })));
 
-  ws.addEventListener("message", (ev) => handleSignal(JSON.parse(ev.data)));
-
-  ws.addEventListener("close", () => {
+  connection.onclose(() => {
     setStatus("Conexão encerrada. Recarregue para voltar.");
   });
-}
 
-function handleSignal(msg) {
-  switch (msg.type) {
-    case "joined":
-      selfId = msg.selfId;
-      enterStage();
-      addTile(selfId, selfName, true);
-      msg.peers.forEach((p) => {
-        ensurePeer(p.id, p.name);
-        addTile(p.id, p.name, false);
-      });
-      updateCount();
-      break;
-
-    case "peer-joined":
-      ensurePeer(msg.peerId, msg.name);
-      addTile(msg.peerId, msg.name, false);
-      updateCount();
-      toast(`${msg.name} entrou na sala.`);
-      appendSystem(`${msg.name} entrou na sala`);
-      break;
-
-    case "peer-left": {
-      const gone = peers.get(msg.peerId);
-      if (gone) appendSystem(`${gone.name} saiu da sala`);
-      removePeer(msg.peerId);
-      updateCount();
-      break;
-    }
-
-    case "chat":
-      appendMessage(msg.name, msg.text, msg.ts, "theirs");
-      if (sideEl.hidden || $("pane-chat").hidden) bumpUnread();
-      break;
-
-    case "offer":
-    case "answer":
-    case "ice-candidate":
-      onNegotiation(msg);
-      break;
+  try {
+    await connection.start();
+    await connection.send("Join", roomId, selfName);
+  } catch {
+    hub = null;
+    toast("Não consegui conectar. Tente de novo.");
   }
 }
 
-function signal(target, payload) {
-  ws.send(JSON.stringify({ ...payload, target }));
+function onJoined(id, others) {
+  selfId = id;
+  enterStage();
+  addTile(selfId, selfName, true);
+  others.forEach((p) => {
+    ensurePeer(p.id, p.name);
+    addTile(p.id, p.name, false);
+  });
+  updateCount();
+}
+
+function onPeerJoined(peer) {
+  ensurePeer(peer.id, peer.name);
+  addTile(peer.id, peer.name, false);
+  updateCount();
+  toast(`${peer.name} entrou na sala.`);
+  appendSystem(`${peer.name} entrou na sala`);
+}
+
+function onPeerLeft(peerId) {
+  const gone = peers.get(peerId);
+  if (gone) appendSystem(`${gone.name} saiu da sala`);
+  removePeer(peerId);
+  updateCount();
+}
+
+function onChat(from, text, timestamp) {
+  appendMessage(from.name, text, timestamp, "theirs");
+  if (sideEl.hidden || $("pane-chat").hidden) bumpUnread();
+}
+
+function signal(target, message) {
+  hub.send("Signal", target, message).catch((err) => console.error("signal", err));
 }
 
 // --- criação de conexões (perfect negotiation) ---
@@ -849,7 +862,9 @@ function updateTileMedia(peerId) {
   const audio = tile.querySelector("audio.voice-sink");
   const empty = tile.querySelector(".tile-empty");
 
-  const live = (t) => t.readyState === "live" && !t.muted;
+  // Não usa t.muted: depois de uma negociação simultânea, o Chrome pode deixar a
+  // faixa marcada como muda mesmo recebendo som. Quem para de enviar sai do stream.
+  const live = (t) => t.readyState === "live";
   let screenStream = null;
   let voiceStream = null;
   for (const s of state.streams.values()) {
