@@ -862,7 +862,9 @@ function updateTileMedia(peerId) {
   const audio = tile.querySelector("audio.voice-sink");
   const empty = tile.querySelector(".tile-empty");
 
-  const live = (t) => t.readyState === "live" && !t.muted;
+  // Não usa t.muted: depois de uma negociação simultânea, o Chrome pode deixar a
+  // faixa marcada como muda mesmo recebendo som. Quem para de enviar sai do stream.
+  const live = (t) => t.readyState === "live";
   let screenStream = null;
   let voiceStream = null;
   for (const s of state.streams.values()) {
