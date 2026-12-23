@@ -8,5 +8,5 @@ namespace FunnyShare.Web.Hubs;
 /// </summary>
 public sealed record SignalMessage(string Type, JsonElement? Description = null, JsonElement? Candidate = null)
 {
-    public bool HasKnownType => Type is "offer" or "answer" or "ice-candidate";
+    public bool HasKnownType => Type is "offer" or "answer" or "ice-candidate" or "restart";
 }
