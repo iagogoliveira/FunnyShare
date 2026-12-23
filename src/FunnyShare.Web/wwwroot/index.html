@@ -53,78 +53,75 @@
   <!-- SALA -->
   <section id="stage" class="stage" hidden>
     <header class="topbar">
-      <div class="topbar-left">
-        <span class="live-dot"></span>
-        <span class="topbar-room">sala:&nbsp;<code id="room-code">—</code></span>
+      <div class="topbar-side">
+        <span class="room">Sala <code id="room-code">—</code></span>
+        <button id="copy-btn" class="top-btn" title="Copiar o link da sala" aria-label="Convidar"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M15 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM6 10V7H4v3H1v2h3v3h2v-3h3v-2H6zm9 4c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/></svg><span class="top-text">Convidar</span></button>
       </div>
-      <div class="topbar-right">
-        <span id="people-count" class="people-count">1 na sala</span>
-        <button id="people-toggle" class="ghost-btn">Pessoas</button>
-        <button id="chat-toggle" class="ghost-btn">
-          Chat <span class="chat-unread" hidden>0</span>
-        </button>
-        <button id="side-toggle" class="ghost-btn side-toggle" title="Esconder ou mostrar o painel lateral">Só as lives</button>
-        <button id="copy-btn" class="ghost-btn">Copiar convite</button>
-        <button id="leave-btn" class="leave-btn">Sair</button>
+      <span id="status" class="status-line" role="status" hidden></span>
+      <div class="topbar-side">
+        <button id="people-toggle" class="top-btn" aria-label="Pessoas" aria-expanded="false" aria-controls="side"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M16 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm-8 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05A4.22 4.22 0 0 1 17 16.5V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"/></svg><span class="top-text">Pessoas</span><span id="people-count" class="count">1</span></button>
+        <button id="chat-toggle" class="top-btn" aria-label="Chat" aria-expanded="false" aria-controls="side"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zm0 14H5.17L4 17.17V4h16v12z"/></svg><span class="top-text">Chat</span><span id="chat-unread" class="count unread" hidden>0</span></button>
       </div>
     </header>
 
     <div class="stage-body">
-      <div class="screens">
-        <main id="wall" class="wall">
-          <!-- tiles injetadas aqui -->
-        </main>
-      </div>
-
-      <aside id="side" class="side">
-        <div class="side-head">
-          <div class="side-tabs">
-            <button id="tab-btn-people" class="side-tab active" data-tab="people">Pessoas</button>
-            <button id="tab-btn-chat" class="side-tab" data-tab="chat">
-              Chat <span class="chat-unread" hidden>0</span>
-            </button>
-          </div>
-          <button id="side-close" class="chat-close" aria-label="Fechar painel">✕</button>
+      <main id="wall" class="wall idle">
+        <div class="idle-note">
+          <h2 id="idle-title">Ninguém está transmitindo</h2>
+          <p id="idle-text"></p>
         </div>
+        <!-- telas injetadas aqui -->
+      </main>
 
+      <aside id="side" class="side" aria-labelledby="side-title" hidden>
+        <div class="side-head">
+          <h2 id="side-title">Pessoas</h2>
+          <button id="side-close" class="icon-btn" aria-label="Fechar painel"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M19 6.4 17.6 5 12 10.6 6.4 5 5 6.4 10.6 12 5 17.6 6.4 19 12 13.4 17.6 19 19 17.6 13.4 12z"/></svg></button>
+        </div>
         <div id="pane-people" class="side-pane">
-          <div class="audio-settings">
-            <div class="settings-title">Seu áudio</div>
-            <label class="setting">
-              <span>Microfone</span>
-              <select id="mic-select"></select>
-            </label>
-            <label class="setting" id="spk-row" hidden>
-              <span>Alto-falante</span>
-              <select id="spk-select"></select>
-            </label>
-          </div>
           <div id="people-list" class="people-list"></div>
         </div>
-
         <div id="pane-chat" class="side-pane" hidden>
-          <div id="chat-messages" class="chat-messages"></div>
+          <div id="chat-messages" class="chat-messages" role="log"></div>
           <form id="chat-form" class="chat-form" autocomplete="off">
-            <input id="chat-input" type="text" placeholder="Escreva uma mensagem…" maxlength="1000" />
-            <button type="submit" class="chat-send">Enviar</button>
+            <input id="chat-input" type="text" placeholder="Mensagem" aria-label="Mensagem" maxlength="1000" required />
+            <button type="submit" class="chat-send" aria-label="Enviar"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M2 21 23 12 2 3v7l15 2-15 2v7z"/></svg></button>
           </form>
         </div>
       </aside>
     </div>
 
     <footer class="controls">
-      <button id="share-btn" class="share-btn">
-        <span class="share-icon">▢</span>
-        <span id="share-label">Compartilhar minha tela</span>
+      <button id="voice-btn" class="ctrl off" aria-pressed="false">
+        <span class="ctrl-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg><svg class="slash" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3.4 2 2 3.4 20.6 22 22 20.6z"/></svg></span><span id="voice-label" class="ctrl-label">Ligar microfone</span>
       </button>
-      <button id="switch-btn" class="switch-btn" title="Escolher outra aba, janela ou tela sem encerrar a live" hidden>🔁 Trocar tela</button>
-      <button id="mic-btn" class="mic-btn" hidden>
-        <span id="mic-icon">🔊</span>
-        <span id="mic-label">Áudio ligado</span>
+      <button id="share-btn" class="ctrl primary">
+        <span class="ctrl-icon"><svg class="when-idle" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M20 18a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2H0v2h24v-2h-4zM4 16V6h16v10H4zm8-8.5 4 4h-3V15h-2v-3.5H8l4-4z"/></svg><svg class="when-sharing" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M6 6h12v12H6z"/></svg></span><span id="share-label" class="ctrl-label">Compartilhar tela</span>
       </button>
-      <button id="voice-btn" class="voice-btn">🎙️ Entrar no áudio</button>
-      <button id="voice-mute" class="mic-btn" hidden>🔊 Microfone ligado</button>
-      <span id="status" class="status-line">Conectado. Ninguém está transmitindo ainda.</span>
+      <button id="switch-btn" class="ctrl" title="Escolher outra aba, janela ou tela sem encerrar a live" hidden>
+        <span class="ctrl-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/></svg></span><span class="ctrl-label">Trocar tela</span>
+      </button>
+      <button id="mic-btn" class="ctrl" hidden>
+        <span class="ctrl-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"/></svg><svg class="slash" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3.4 2 2 3.4 20.6 22 22 20.6z"/></svg></span><span id="mic-label" class="ctrl-label">Mutar som da live</span>
+      </button>
+      <button id="settings-btn" class="ctrl" aria-expanded="false" aria-controls="settings">
+        <span class="ctrl-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z"/></svg></span><span class="ctrl-label">Ajustes</span>
+      </button>
+      <button id="leave-btn" class="ctrl danger">
+        <span class="ctrl-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5-5-5zM4 5h8V3H4a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z"/></svg></span><span class="ctrl-label">Sair</span>
+      </button>
+
+      <div id="settings" class="settings" hidden>
+        <label class="setting">
+          <span>Microfone</span>
+          <select id="mic-select"></select>
+        </label>
+        <label class="setting" id="spk-row" hidden>
+          <span>Alto-falante</span>
+          <select id="spk-select"></select>
+        </label>
+        <button id="voice-leave" class="text-btn" hidden>Desligar o microfone</button>
+      </div>
     </footer>
   </section>
 

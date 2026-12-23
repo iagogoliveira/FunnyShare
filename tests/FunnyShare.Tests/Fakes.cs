@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using FunnyShare.Web.Hubs;
+using FunnyShare.Web.Ice;
 using FunnyShare.Web.Rooms;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.SignalR;
@@ -29,6 +30,11 @@ internal sealed class FakeConnection(string id) : HubCallerContext
     public override void Abort() => Aborted = true;
 }
 
+internal sealed class NoTurn : IIceServerProvider
+{
+    public Task<IReadOnlyList<IceServer>> GetAsync() => Task.FromResult<IReadOnlyList<IceServer>>([]);
+}
+
 internal sealed record Delivery(string To, string Event, object? Content);
 
 /// <summary>Registra o que o hub enviou e para quem.</summary>
@@ -52,7 +58,7 @@ internal sealed class FakeClients(string callerId, List<Delivery> deliveries) : 
 
     private sealed class Recorder(IReadOnlyList<string> ids, List<Delivery> deliveries) : IRoomClient
     {
-        public Task Joined(string selfId, IReadOnlyList<Participant> peers) => Add(nameof(Joined), peers);
+        public Task Joined(string selfId, IReadOnlyList<Participant> peers, IReadOnlyList<IceServer> iceServers) => Add(nameof(Joined), peers);
         public Task JoinFailed(string reason) => Add(nameof(JoinFailed), reason);
         public Task PeerJoined(Participant peer) => Add(nameof(PeerJoined), peer);
         public Task PeerLeft(string peerId) => Add(nameof(PeerLeft), peerId);

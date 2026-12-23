@@ -152,7 +152,7 @@ public class RoomHubTests
     }
 
     private RoomHub Connect(string id) =>
-        new(_rooms, _connections, _passwordAttempts, new FakeClock(), NullLogger<RoomHub>.Instance)
+        new(_rooms, _connections, _passwordAttempts, new NoTurn(), new FakeClock(), NullLogger<RoomHub>.Instance)
         {
             Context = new FakeConnection(id),
             Clients = new FakeClients(id, _deliveries),
