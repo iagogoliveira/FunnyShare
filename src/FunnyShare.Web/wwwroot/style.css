@@ -106,6 +106,9 @@ input[type="password"]:focus { outline: none; box-shadow: 0 0 0 2px var(--teal);
 .input-row .text-btn:hover { color: var(--text); }
 
 .join-error { margin: 0; color: #ff9a9a; font-size: 14px; }
+.field-error { color: #ff9a9a; font-size: 13px; }
+.field > input[aria-invalid="true"],
+.input-row:has([aria-invalid="true"]) { box-shadow: 0 0 0 2px #ff8080; }
 
 .enter-btn {
   min-height: 48px;

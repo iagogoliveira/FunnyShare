@@ -135,18 +135,43 @@ function randomCode(len = 8) {
 
 $("dice-btn").addEventListener("click", () => {
   $("room-input").value = randomCode(8);
+  setFieldError("room", "");
 });
 
 $("join-form").addEventListener("submit", (e) => {
   e.preventDefault();
-  selfName = $("name-input").value.trim() || "Anônimo";
+  showJoinError("");
+  const missing = Object.keys(REQUIRED_FIELDS).filter((field) => {
+    const empty = !$(`${field}-input`).value.trim();
+    setFieldError(field, empty ? REQUIRED_FIELDS[field] : "");
+    return empty;
+  });
+  if (missing.length) {
+    // um convite incompleto: mostra os campos que estavam escondidos
+    if ($("room-fields").hidden && missing.some((field) => field !== "name")) setInviteMode(false);
+    $(`${missing[0]}-input`).focus();
+    return;
+  }
+  selfName = $("name-input").value.trim();
   roomId = $("room-input").value.trim().toLowerCase();
   roomPassword = $("password-input").value.trim();
-  if (!roomId) return;
-  if (!roomPassword) return showJoinError(JOIN_FAILURES["missing-password"]);
-  showJoinError("");
   connect();
 });
+
+// Avisos embaixo de cada campo, no lugar dos balões do navegador (o formulário usa novalidate).
+const REQUIRED_FIELDS = {
+  name: "Digite seu nome.",
+  room: "Digite o código da sala ou gere um novo.",
+  password: "Digite a senha da sala.",
+};
+function setFieldError(field, text) {
+  const error = $(`${field}-error`);
+  error.textContent = text;
+  error.hidden = !text;
+  $(`${field}-input`).setAttribute("aria-invalid", String(!!text));
+}
+Object.keys(REQUIRED_FIELDS).forEach((field) =>
+  $(`${field}-input`).addEventListener("input", () => setFieldError(field, "")));
 
 $("show-password").addEventListener("click", (e) => {
   const input = $("password-input");
@@ -157,7 +182,7 @@ $("show-password").addEventListener("click", (e) => {
 });
 
 const JOIN_FAILURES = {
-  "missing-password": "Digite a senha da sala.",
+  "missing-password": REQUIRED_FIELDS.password,
   "wrong-password": "Senha incorreta para esta sala.",
   "too-many-attempts": "Muitas senhas erradas. Espere um minuto e tente de novo.",
 };
@@ -188,7 +213,7 @@ $("chat-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const input = $("chat-input");
   const text = input.value.trim();
-  if (!text) return;
+  if (!text) return input.focus();
   if (!hub || hub.state !== signalR.HubConnectionState.Connected) {
     toast("Sem conexão com o servidor. Tentando reconectar, sua mensagem continua no campo.");
     return;
@@ -517,7 +542,8 @@ function onJoinFailed(reason) {
     return;
   }
   setInviteMode(false); // mostra os campos, para dar para corrigir
-  showJoinError(text);
+  if (reason.endsWith("-password")) setFieldError("password", text);
+  else showJoinError(text);
   $("password-input").select();
 }
 
