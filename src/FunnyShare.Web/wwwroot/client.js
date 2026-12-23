@@ -19,7 +19,9 @@ const PER_VIEWER_MAX = 6_000_000;
 const PER_VIEWER_MIN = 1_500_000;
 const videoBitrateFor = (viewers) =>
   Math.round(Math.min(PER_VIEWER_MAX, Math.max(PER_VIEWER_MIN, UPLOAD_BUDGET / Math.max(1, viewers))));
-const SCREEN_AUDIO_BITRATE = 128_000;
+// Opus estéreo a 256 kbps: praticamente transparente para música e jogos, e ainda
+// pouco perto do vídeo (até 6 Mbps por pessoa).
+const SCREEN_AUDIO_BITRATE = 256_000;
 
 // Pede só o som do que está sendo transmitido:
 // - janela: o som daquele aplicativo (Chrome 141+), não o do PC inteiro;
@@ -40,6 +42,8 @@ const DISPLAY_MEDIA = {
     echoCancellation: false,
     noiseSuppression: false,
     autoGainControl: false,
+    channelCount: { ideal: 2 },
+    sampleRate: { ideal: 48000 },
   },
   windowAudio: "window",
   systemAudio: "include",
@@ -401,12 +405,14 @@ function onJoined(id, others) {
     ensurePeer(p.id, p.name, { waitForOffer: true });
     addTile(p.id, p.name, false);
   });
+  if (localStream) announceLive();
   updateCount();
 }
 
 function onPeerJoined(peer) {
   ensurePeer(peer.id, peer.name);
   addTile(peer.id, peer.name, false);
+  if (localStream) announceLive();
   updateCount();
   toast(`${peer.name} entrou na sala.`);
   appendSystem(`${peer.name} entrou na sala`);
@@ -416,6 +422,7 @@ function onPeerLeft(peerId) {
   const gone = peers.get(peerId);
   if (gone) appendSystem(`${gone.name} saiu da sala`);
   removePeer(peerId);
+  if (localStream) announceLive();
   updateCount();
 }
 
@@ -432,7 +439,7 @@ function signal(target, message) {
 // Quem chega na sala só envia tela e voz depois da primeira oferta de quem já
 // estava lá. Se os dois oferecessem juntos, o Chrome pode estragar a conexão ao
 // descartar uma das ofertas, e a tela de um não chega para o outro.
-function ensurePeer(peerId, name, { waitForOffer = false } = {}) {
+function ensurePeer(peerId, name, { waitForOffer = false, watch = {} } = {}) {
   if (peers.has(peerId)) return peers.get(peerId);
 
   const pc = new RTCPeerConnection(ICE);
@@ -442,6 +449,7 @@ function ensurePeer(peerId, name, { waitForOffer = false } = {}) {
     polite: selfId > peerId, // determinístico e oposto em cada lado do par
     makingOffer: false,
     ignoreOffer: false,
+    applyingAnswer: false,
     screenSenders: [],
     micSender: null,
     streams: new Map(), // streamId -> MediaStream (recebidos)
@@ -449,6 +457,11 @@ function ensurePeer(peerId, name, { waitForOffer = false } = {}) {
     failedOffers: 0,
     restarts: 0,
     blankSince: 0,
+    watching: true, // esta pessoa assiste à minha live
+    live: false, // esta pessoa está transmitindo
+    viewers: [], // quem assiste à live dela
+    leftLive: false, // eu saí da live dela
+    ...watch,
   };
   peers.set(peerId, state);
 
@@ -492,7 +505,7 @@ async function makeOffer(peerId, state) {
   const { pc } = state;
   try {
     state.makingOffer = true;
-    await pc.setLocalDescription();
+    if (!(await setStereoLocalDescription(pc, "offer"))) return;
     signal(peerId, { type: "offer", description: pc.localDescription });
     state.failedOffers = 0;
   } catch (err) {
@@ -521,7 +534,7 @@ function renegotiateIfPending(peerId, state) {
 // --- envio de faixas (rastreadas por origem) ---
 // Enquanto espera a primeira oferta, não envia nada: as faixas entram depois dela.
 function addScreenTracksToPeer(state) {
-  if (!localStream || state.waitingForOffer) return;
+  if (!localStream || state.waitingForOffer || !state.watching || state.screenSenders.length) return;
   localStream.getTracks().forEach((t) => {
     const track = t.kind === "video" && screenSource ? screenSource.track : t;
     const sender = state.pc.addTrack(track, localStream);
@@ -534,6 +547,8 @@ function addScreenTracksToPeer(state) {
 function rebalanceUpload() {
   for (const state of peers.values()) state.screenSenders.forEach(applyEncoding);
 }
+
+const viewerCount = () => [...peers.values()].filter((p) => p.watching).length;
 
 // O Chrome começa supondo 0,3 Mbps de banda e só aumenta enquanto envia dados. Com a
 // imagem quase parada ele quase não envia e fica preso em ~480x256, mesmo com internet
@@ -554,6 +569,29 @@ function withStartBitrate(sdp, kbps) {
   }).join("");
 }
 
+// Por padrão o Chrome negocia Opus em mono, mesmo quando a captura é estéreo. Cada lado
+// precisa declarar que aceita estéreo na própria descrição. Se o navegador recusar a
+// alteração, segue com a descrição padrão.
+// Devolve false se, enquanto a oferta era criada, chegou uma oferta do outro lado: a nossa
+// perdeu a vez, e o Chrome pede uma nova negociação quando aquela terminar.
+async function setStereoLocalDescription(pc, type) {
+  const lostTurn = () => type === "offer" && pc.signalingState !== "stable";
+  const desc = type === "answer" ? await pc.createAnswer() : await pc.createOffer();
+  if (lostTurn()) return false;
+  try {
+    await pc.setLocalDescription({ type, sdp: withStereo(desc.sdp) });
+  } catch {
+    if (lostTurn()) return false;
+    await pc.setLocalDescription(desc);
+  }
+  return true;
+}
+function withStereo(sdp) {
+  const pt = sdp.match(/^a=rtpmap:(\d+) opus\/48000\/2/m)?.[1];
+  if (!pt) return sdp;
+  return sdp.replace(new RegExp(`^a=fmtp:${pt} (?!.*stereo=1).*$`, "gm"), (line) => `${line};stereo=1;sprop-stereo=1`);
+}
+
 // Ajusta o encoder das faixas da transmissão.
 async function applyEncoding(sender) {
   const kind = sender && sender.track && sender.track.kind;
@@ -563,11 +601,11 @@ async function applyEncoding(sender) {
     if (!params.encodings || !params.encodings.length) params.encodings = [{}];
     if (kind === "video") {
       params.encodings[0].maxFramerate = VIDEO.maxFramerate;
-      params.encodings[0].maxBitrate = videoBitrateFor(peers.size);
+      params.encodings[0].maxBitrate = videoBitrateFor(viewerCount());
       // Uma cópia é codificada por espectador. Em jogos com 3 ou mais pessoas vendo,
       // 720p mantém a fluidez e fica mais limpo do que 1080p com pouco bitrate.
       const height = sender.track.getSettings().height || 0;
-      const reduce = sender.track.contentHint === "motion" && peers.size >= 3 && height > 720;
+      const reduce = sender.track.contentHint === "motion" && viewerCount() >= 3 && height > 720;
       params.encodings[0].scaleResolutionDownBy = reduce ? height / 720 : 1;
       if ("degradationPreference" in params) params.degradationPreference = VIDEO.degradation;
     } else {
@@ -605,7 +643,8 @@ function recreatePeer(peerId, waitForOffer) {
   if (!old) return;
   old.pc.close();
   peers.delete(peerId);
-  const state = ensurePeer(peerId, old.name, { waitForOffer });
+  const { watching, live, viewers, leftLive } = old;
+  const state = ensurePeer(peerId, old.name, { waitForOffer, watch: { watching, live, viewers, leftLive } });
   state.restarts = old.restarts + 1;
   updateTileMedia(peerId);
 }
@@ -633,6 +672,8 @@ const isScreenLive = (state, track) =>
 
 async function onNegotiation(msg) {
   if (msg.type === "restart") return recreatePeer(msg.from, false);
+  if (msg.type === "live") return onLiveInfo(msg.from, msg.description);
+  if (msg.type === "watch") return onWatchChange(msg.from, msg.description);
   const state = ensurePeer(msg.from, msg.name || "Anônimo", { waitForOffer: true });
   const { pc } = state;
 
@@ -641,16 +682,22 @@ async function onNegotiation(msg) {
       const desc = msg.description;
       const offerCollision =
         desc.type === "offer" &&
-        (state.makingOffer || pc.signalingState !== "stable");
+        // uma resposta sendo aplicada já deixa a conexão livre: a oferta seguinte não é colisão
+        (state.makingOffer || (pc.signalingState !== "stable" && !state.applyingAnswer));
 
       state.ignoreOffer = !state.polite && offerCollision;
       if (state.ignoreOffer) return;
 
       // o valor inicial fica fixo por conexão: mudá-lo depois zeraria a estimativa do Chrome
-      state.startKbps ??= Math.round((videoBitrateFor(peers.size) * 0.8) / 1000);
-      await pc.setRemoteDescription({ type: desc.type, sdp: withStartBitrate(desc.sdp, state.startKbps) });
+      state.startKbps ??= Math.round((videoBitrateFor(viewerCount()) * 0.8) / 1000);
+      state.applyingAnswer = desc.type === "answer";
+      try {
+        await pc.setRemoteDescription({ type: desc.type, sdp: withStartBitrate(desc.sdp, state.startKbps) });
+      } finally {
+        state.applyingAnswer = false;
+      }
       if (desc.type === "offer") {
-        await pc.setLocalDescription();
+        await setStereoLocalDescription(pc, "answer");
         signal(msg.from, { type: "answer", description: pc.localDescription });
         if (state.waitingForOffer) {
           state.waitingForOffer = false;
@@ -687,6 +734,71 @@ function removePeer(peerId) {
   if (row) row.remove();
   if (focusedId === peerId) focusedId = null;
   relayout();
+}
+
+// --- entrar e sair de cada live ---
+// Quem transmite é a fonte da verdade: guarda quem está assistindo e conta para a sala.
+function announceLive(targets = [...peers.keys()]) {
+  const viewers = [...peers].filter(([, p]) => p.watching).map(([id, p]) => ({ id, name: p.name }));
+  const description = { on: !!localStream, viewers: localStream ? viewers : [] };
+  targets.forEach((id) => signal(id, { type: "live", description }));
+  renderViewers(selfId, description.viewers);
+}
+
+function onLiveInfo(peerId, info) {
+  const state = peers.get(peerId);
+  if (!state || !info) return;
+  state.live = !!info.on;
+  state.viewers = Array.isArray(info.viewers) ? info.viewers : [];
+  // a próxima live desta pessoa volta a abrir sozinha
+  if (!state.live && state.leftLive) {
+    state.leftLive = false;
+    signal(peerId, { type: "watch", description: { on: true } });
+  }
+  renderViewers(peerId, state.viewers);
+  updateTileMedia(peerId);
+}
+
+// Alguém entrou ou saiu da minha live: começa ou para de enviar só para essa pessoa.
+function onWatchChange(peerId, info) {
+  const state = peers.get(peerId);
+  if (!state || !info || state.watching === !!info.on) return;
+  state.watching = !!info.on;
+  if (!localStream) return;
+  if (state.watching) {
+    addScreenTracksToPeer(state);
+  } else {
+    removeScreenTracksFromPeer(state);
+    rebalanceUpload();
+  }
+  announceLive();
+}
+
+function setWatching(peerId, on) {
+  const state = peers.get(peerId);
+  if (!state || !state.live || state.leftLive === !on) return;
+  state.leftLive = !on;
+  signal(peerId, { type: "watch", description: { on } });
+  if (!on && focusedId === peerId) toggleFocus(peerId);
+  updateTileMedia(peerId);
+}
+
+// "👁 2" no canto da live; ao passar o mouse, os nomes de quem assiste.
+function renderViewers(id, viewers) {
+  const box = document.querySelector(`[data-tile="${id}"] .viewers`);
+  if (!box) return;
+  const names = viewers.map((v) => (v.id === selfId ? "você" : String(v.name)));
+  box.querySelector(".viewers-count").textContent = `👁 ${names.length}`;
+  const list = box.querySelector(".viewers-list");
+  list.replaceChildren();
+  const title = document.createElement("strong");
+  title.textContent = names.length ? `Assistindo (${names.length})` : "Ninguém assistindo";
+  list.appendChild(title);
+  names.forEach((name) => {
+    const item = document.createElement("span");
+    item.textContent = name;
+    list.appendChild(item);
+  });
 }
 
 // --- compartilhamento de tela ---
@@ -808,6 +920,7 @@ async function startSharing() {
 
   attachStream(selfId, localStream, true);
   setTileLive(selfId, true);
+  announceLive();
   shareBtn.classList.add("sharing");
   shareLabel.textContent = "Parar de compartilhar";
   setStatus("Você está transmitindo sua tela ao vivo.");
@@ -919,7 +1032,9 @@ function stopSharing() {
   localStream = null;
 
   attachStream(selfId, null, true);
+  closeViewersOf(document.querySelector(`[data-tile="${selfId}"]`));
   setTileLive(selfId, false);
+  announceLive();
   shareBtn.classList.remove("sharing");
   shareLabel.textContent = "Compartilhar minha tela";
   setStatus("Você parou de transmitir.");
@@ -1006,11 +1121,16 @@ function addTile(id, name, isSelf) {
   tile.innerHTML = `
     <div class="tile-empty">
       <div class="avatar">${initials(name)}</div>
-      ${isSelf ? "Sua tela aparece aqui quando você compartilha" : "Aguardando transmissão"}
+      <div class="empty-text">${isSelf ? "Sua tela aparece aqui quando você compartilha" : "Aguardando transmissão"}</div>
+      ${isSelf ? "" : '<button class="join-live watch-toggle" hidden>▶ Assistir</button>'}
     </div>
     <video autoplay playsinline ${isSelf ? "muted" : ""} hidden></video>
     ${isSelf ? "" : '<audio class="voice-sink" autoplay hidden></audio>'}
     <div class="tile-top">
+      <div class="viewers" tabindex="0" aria-label="Quem está assistindo">
+        <span class="viewers-count">👁 0</span>
+        <div class="viewers-list"></div>
+      </div>
       <div class="live-badge">● AO VIVO</div>
     </div>
     <div class="tile-label">
@@ -1018,6 +1138,7 @@ function addTile(id, name, isSelf) {
       ${isSelf ? '<span class="you">· você</span>' : ""}
     </div>
     <div class="voice-badge">🎙️ no áudio</div>
+    <button class="back-to-room" title="Voltar para a sala (Esc)">← Voltar para a sala</button>
     <pre class="stats-box" hidden></pre>
     <div class="player-bar">
       <div class="pb-left">
@@ -1028,9 +1149,11 @@ function addTile(id, name, isSelf) {
         </div>`}
       </div>
       <div class="pb-right">
+        ${isSelf ? "" : `<button class="pb-btn leave-live watch-toggle" title="Sair desta live">${ICONS.leave}</button>`}
         <button class="pb-btn stats-btn" title="Estatísticas da transmissão">${ICONS.stats}</button>
         <button class="pb-btn pip-btn" title="Janela flutuante">${ICONS.pip}</button>
         <button class="pb-btn center-btn" title="Modo teatro">${ICONS.theater}</button>
+        <button class="pb-btn tab-btn" title="Ocupar a aba inteira (t)">${ICONS.tab}</button>
         <button class="pb-btn fullscreen-btn" title="Tela cheia (f)">${ICONS.fullscreen}</button>
       </div>
     </div>
@@ -1041,6 +1164,14 @@ function addTile(id, name, isSelf) {
     toggleFocus(id);
   });
   wirePlayerBar(tile);
+  tile.querySelector(".tab-btn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    fillTab(tile.classList.contains("tab-full") ? null : tile);
+  });
+  tile.querySelector(".back-to-room").addEventListener("click", (e) => {
+    e.stopPropagation();
+    fillTab(null);
+  });
   tile.querySelector(".stats-btn").addEventListener("click", (e) => {
     e.stopPropagation();
     toggleStats(tile, id, isSelf);
@@ -1058,6 +1189,10 @@ function addTile(id, name, isSelf) {
     video.addEventListener("dblclick", () => toggleFullscreen(tile, video));
     if (!isSelf) wireScreenAudio(tile, id);
   }
+  tile.querySelectorAll(".watch-toggle").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setWatching(id, btn.classList.contains("join-live"));
+  }));
 
   renderParticipant(id, name, isSelf);
   applyOutputDevice(tile);
@@ -1074,6 +1209,9 @@ const ICONS = {
   theater: svg("M19 6H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2zm0 10H5V8h14v8z"),
   theaterExit: svg("M17 8H7a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4a2 2 0 0 0-2-2zm0 6H7v-4h10v4z"),
   fullscreen: svg("M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"),
+  tab: svg("M21 3H3a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h18a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zm0 16H3V8h18v11z"),
+  tabExit: svg("M21 3H3a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h18a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zm0 16H3V5h18v14zM5 15h6v2H5v-2zm0-3h6v2H5v-2z"),
+  leave: svg("M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5-5-5zM4 5h8V3H4a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z"),
   stats: svg("M11 7h2v2h-2V7zm0 4h2v6h-2v-6zm1-9a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16z"),
   fullscreenExit: svg("M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"),
 };
@@ -1102,9 +1240,10 @@ function wirePlayerBar(tile) {
 // Atalhos do YouTube para a tela com o mouse em cima: f = tela cheia, m = mudo.
 document.addEventListener("keydown", (e) => {
   if (e.target.closest("input, textarea, select") || e.ctrlKey || e.metaKey || e.altKey) return;
-  const tile = document.fullscreenElement || document.querySelector(".tile.is-live:hover");
+  const tile = document.fullscreenElement || document.querySelector(".tab-full, .tile.is-live:hover");
   if (!tile) return;
   if (e.key === "f") tile.querySelector(".fullscreen-btn").click();
+  if (e.key === "t" && !document.fullscreenElement) tile.querySelector(".tab-btn").click();
   if (e.key === "m") tile.querySelector(".mute-screen")?.click();
 });
 
@@ -1226,6 +1365,22 @@ async function toggleFullscreen(tile, video) {
   }
 }
 
+// Ocupa a aba inteira com uma live, sem usar a tela cheia do monitor.
+function fillTab(tile) {
+  document.querySelectorAll(".tile").forEach((t) => {
+    const on = t === tile;
+    t.classList.toggle("tab-full", on);
+    const btn = t.querySelector(".tab-btn");
+    btn.innerHTML = on ? ICONS.tabExit : ICONS.tab;
+    btn.title = on ? "Voltar para a sala (Esc)" : "Ocupar a aba inteira (t)";
+  });
+}
+
+document.addEventListener("keydown", (e) => {
+  // com a tela cheia aberta, o Esc é dela
+  if (e.key === "Escape" && !document.fullscreenElement) fillTab(null);
+});
+
 // O botão de tela cheia vira "Sair" enquanto ela está aberta.
 document.addEventListener("fullscreenchange", () => {
   document.querySelectorAll(".fullscreen-btn").forEach((btn) => {
@@ -1241,6 +1396,7 @@ function closeViewersOf(tile) {
   const video = tile.querySelector("video");
   if (document.pictureInPictureElement === video) document.exitPictureInPicture().catch(() => {});
   if (document.fullscreenElement === tile) document.exitFullscreen().catch(() => {});
+  if (tile.classList.contains("tab-full")) fillTab(null);
 }
 
 // --- coluna de participantes (controles separados das telas) ---
@@ -1256,6 +1412,7 @@ function renderParticipant(id, name, isSelf) {
       <div class="person-name">${escapeHtml(name)}${isSelf ? ' <span class="you">· você</span>' : ""}</div>
     </div>
     ${isSelf ? "" : `
+    <button class="person-live" hidden></button>
     <div class="person-controls">
       <div class="ctl ctl-voice" hidden>
         <button class="mute-btn mute-voice" title="Silenciar voz">🎙️</button>
@@ -1303,6 +1460,7 @@ function wireParticipant(row, id) {
   });
 
   wireScreenAudio(row, id);
+  row.querySelector(".person-live").addEventListener("click", () => setWatching(id, peers.get(id)?.leftLive));
 }
 
 // O volume da transmissão aparece no painel e em cima da própria tela.
@@ -1403,7 +1561,8 @@ function relayout() {
 function registerInboundStream(peerId, stream) {
   const state = peers.get(peerId);
   if (!state) return;
-  if (!state.streams.has(stream.id)) {
+  // ao voltar para uma live, o navegador cria outro stream com o mesmo id: vale o novo
+  if (state.streams.get(stream.id) !== stream) {
     state.streams.set(stream.id, stream);
     stream.addEventListener("addtrack", () => updateTileMedia(peerId));
     stream.addEventListener("removetrack", () => updateTileMedia(peerId));
@@ -1444,6 +1603,7 @@ function updateTileMedia(peerId) {
     else if (s.getAudioTracks().some(live)) voiceStream = s;
   }
 
+  if (state.leftLive) screenStream = null; // some na hora, sem esperar a renegociação
   const hasScreenVideo = !!screenStream;
   const hasScreenAudio = !!screenStream && screenStream.getAudioTracks().some(live);
   const hasVoice = !!voiceStream;
@@ -1458,6 +1618,18 @@ function updateTileMedia(peerId) {
   if (!hasScreenVideo) closeViewersOf(tile);
   video.hidden = !hasScreenVideo;
   empty.style.display = hasScreenVideo ? "none" : "";
+  const left = state.live && state.leftLive;
+  tile.classList.toggle("live-left", left);
+  tile.querySelector(".join-live").hidden = !left;
+  tile.querySelector(".empty-text").textContent = left
+    ? "Ao vivo, mas você saiu desta live"
+    : state.live ? "Conectando à live…" : "Aguardando transmissão";
+  const liveBtn = document.querySelector(`[data-person="${peerId}"] .person-live`);
+  if (liveBtn) {
+    liveBtn.hidden = !state.live;
+    liveBtn.textContent = left ? "▶ Assistir à live" : "Sair da live";
+    liveBtn.classList.toggle("join", left);
+  }
   setTileLive(peerId, hasScreenVideo);
   tile.classList.toggle("has-voice", hasVoice);
 
