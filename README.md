@@ -58,8 +58,8 @@ dotnet test
 - O hub só aceita conexões vindas do próprio site.
 - Limites por IP (requisições e conexões) e por conexão (mensagens por segundo e entradas em salas).
 - Cada sala tem senha, conferida no servidor, que guarda só o hash e em memória. Depois de 10 senhas erradas em um minuto, o IP fica bloqueado até o minuto virar.
-- O link de convite não leva a senha.
-- O código da sala não vai para os logs e fica no fragmento `#` do link de convite.
+- O link de convite leva o código e a senha no fragmento `#`, que o navegador não envia ao servidor. Quem tiver o link entra na sala.
+- O código e a senha da sala não vão para os logs.
 
 ## Limitações
 

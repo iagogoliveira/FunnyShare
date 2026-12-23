@@ -49,9 +49,8 @@ html, body {
 
 code { font-family: "JetBrains Mono", monospace; }
 
-/* ---------- lobby ---------- */
+/* ---------- tela inicial ---------- */
 .lobby {
-  position: relative;
   height: 100dvh;
   display: flex;
   align-items: safe center;
@@ -59,156 +58,70 @@ code { font-family: "JetBrains Mono", monospace; }
   padding: 24px;
   overflow-y: auto;
 }
-
-.lobby-grid {
-  position: absolute;
-  inset: -2px;
-  background-image:
-    linear-gradient(var(--border) 1px, transparent 1px),
-    linear-gradient(90deg, var(--border) 1px, transparent 1px);
-  background-size: 46px 46px;
-  opacity: 0.22;
-  mask-image: radial-gradient(circle at 50% 40%, #000 0%, transparent 72%);
-}
-
-.lobby-card {
-  position: relative;
-  width: min(480px, 100%);
-  background: linear-gradient(180deg, var(--panel), var(--bg));
-  border: 1px solid var(--border);
-  border-radius: 20px;
-  padding: 40px 36px;
-  box-shadow: 0 30px 80px -40px #000;
-}
-
+.lobby-card { width: min(400px, 100%); }
 .brand {
   display: flex;
   align-items: center;
-  gap: 9px;
-  margin-bottom: 26px;
-}
-
-.brand-name {
-  font-family: "JetBrains Mono", monospace;
-  font-size: 12px;
-  letter-spacing: 0.32em;
-  color: var(--muted);
-}
-
-.live-dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: var(--live);
-  box-shadow: 0 0 0 0 rgba(255, 77, 77, 0.6);
-  animation: pulse 1.8s infinite;
-}
-
-@keyframes pulse {
-  0%   { box-shadow: 0 0 0 0 rgba(255, 77, 77, 0.55); }
-  70%  { box-shadow: 0 0 0 8px rgba(255, 77, 77, 0); }
-  100% { box-shadow: 0 0 0 0 rgba(255, 77, 77, 0); }
-}
-
-.lobby-title {
+  gap: 12px;
+  margin-bottom: 36px;
   font-family: "Space Grotesk", sans-serif;
   font-weight: 700;
-  font-size: clamp(26px, 5vw, 34px);
-  line-height: 1.12;
+  font-size: 18px;
+}
+.brand img { border-radius: 50%; }
+.lobby-card h1 {
+  margin: 0 0 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 30px;
+  line-height: 1.15;
   letter-spacing: -0.02em;
-  margin: 0 0 14px;
 }
+.lobby-sub { margin: 0 0 28px; color: var(--muted); font-size: 15px; line-height: 1.5; overflow-wrap: anywhere; }
 
-.lobby-sub {
-  color: var(--muted);
-  font-size: 15px;
-  line-height: 1.55;
-  margin: 0 0 30px;
-}
-
-.join-form { display: flex; flex-direction: column; gap: 18px; }
-
-.field { display: flex; flex-direction: column; gap: 7px; }
-
-.field-label {
-  font-family: "JetBrains Mono", monospace;
-  font-size: 11px;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
+.join-form, .room-fields { display: flex; flex-direction: column; gap: 18px; }
+.field { display: flex; flex-direction: column; gap: 7px; font-size: 14px; }
+.hint { color: var(--muted); font-size: 13px; }
 
 input[type="text"],
 input[type="password"] {
   width: 100%;
+  min-height: 48px;
+  padding: 0 14px;
   background: var(--panel-2);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 13px 14px;
+  border: 1px solid transparent;
+  border-radius: 12px;
   color: var(--text);
-  font-size: 15px;
-  font-family: inherit;
-  transition: border-color 0.15s, box-shadow 0.15s;
-}
-
-input[type="text"]:focus,
-input[type="password"]:focus {
-  outline: none;
-  border-color: var(--signal);
-  box-shadow: 0 0 0 3px rgba(255, 176, 32, 0.14);
-}
-
-.room-row { display: flex; gap: 8px; }
-.room-row input { font-family: "JetBrains Mono", monospace; }
-
-.dice-btn {
-  flex: 0 0 48px;
-  background: var(--panel-2);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  color: var(--muted);
-  font-size: 18px;
-  cursor: pointer;
-  transition: color 0.15s, border-color 0.15s, transform 0.3s;
-}
-.dice-btn:hover { color: var(--signal); border-color: var(--signal); transform: rotate(180deg); }
-
-.show-btn {
-  flex: 0 0 84px;
-  background: var(--panel-2);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  color: var(--muted);
   font: inherit;
-  font-size: 13px;
-  cursor: pointer;
+  font-size: 15px;
 }
-.show-btn:hover { color: var(--signal); border-color: var(--signal); }
+input[type="text"]:focus,
+input[type="password"]:focus { outline: none; box-shadow: 0 0 0 2px var(--teal); }
 
-.join-error { margin: 0; color: #ff9a9a; font-size: 13.5px; }
+/* campo com um botão de texto dentro */
+.input-row { display: flex; align-items: center; background: var(--panel-2); border-radius: 12px; padding-right: 6px; }
+.input-row:focus-within { box-shadow: 0 0 0 2px var(--teal); }
+.input-row input { flex: 1; min-width: 0; background: none; }
+.input-row input:focus { box-shadow: none; }
+.input-row .text-btn { flex: none; color: var(--muted); }
+.input-row .text-btn:hover { color: var(--text); }
+
+.join-error { margin: 0; color: #ff9a9a; font-size: 14px; }
 
 .enter-btn {
+  min-height: 48px;
   margin-top: 6px;
   background: var(--signal);
+  border: 0;
+  border-radius: 12px;
   color: #201400;
-  border: none;
-  border-radius: 10px;
-  padding: 14px;
-  font-family: "Space Grotesk", sans-serif;
-  font-weight: 700;
+  font: inherit;
   font-size: 15px;
+  font-weight: 600;
   cursor: pointer;
-  transition: filter 0.15s, transform 0.05s;
 }
 .enter-btn:hover { filter: brightness(1.08); }
-.enter-btn:active { transform: translateY(1px); }
-
-.hint {
-  color: var(--muted);
-  font-size: 12.5px;
-  line-height: 1.5;
-  margin: 20px 0 0;
-}
+.link-btn { min-height: 44px; background: none; border: 0; color: var(--muted); font: inherit; font-size: 14px; cursor: pointer; }
+.link-btn:hover { color: var(--text); text-decoration: underline; }
 
 /* ---------- stage ---------- */
 .stage { display: flex; flex-direction: column; height: 100dvh; }
@@ -283,8 +196,49 @@ input[type="password"]:focus {
   justify-content: center;
 }
 .wall .tile { flex: 0 0 auto; width: var(--tile-width, 100%); max-width: 100%; }
-.wall:not(.idle) .tile:not(.showing),
+.wall:not(.idle) .tile:not(.showing, .available),
 .wall:not(.idle) .idle-note { display: none; }
+
+/* uma live em foco e as outras na lateral; as medidas vêm do client.js */
+.wall.focus {
+  display: grid;
+  grid-template-columns: var(--main-width) var(--aside-width);
+  /* a última linha absorve a sobra, para a pilha começar no topo da principal */
+  grid-template-rows: repeat(calc(var(--aside-count) - 1), calc(var(--aside-width) * 9 / 16)) auto;
+  align-items: start;
+}
+.wall.focus .tile.main { grid-area: 1 / 1 / span var(--aside-count) / auto; width: var(--main-width); }
+.wall.focus .tile.aside { grid-column: 2; width: var(--aside-width); cursor: pointer; }
+.wall.focus:not(:has(.aside)) { grid-template-columns: var(--main-width); }
+/* com muitas lives a lateral rola e a principal continua à vista */
+.wall.focus .tile.main:not(.tab-full) { position: sticky; top: 0; z-index: 4; }
+
+.wall.stacked { grid-template-columns: repeat(2, var(--aside-width)); grid-template-rows: none; }
+.wall.stacked .tile.main { grid-area: 1 / 1 / auto / -1; }
+.wall.stacked .tile.aside { grid-column: auto; }
+
+/* na lateral há pouco espaço: só o essencial */
+.tile.aside:hover { border-color: var(--teal); }
+.tile.aside .tile-empty { padding: 8px; }
+.tile.aside .avatar,
+.tile.aside.available .viewers,
+.tile.aside .vol-screen,
+.tile.aside .stats-box,
+.tile.aside :is(.stats-btn, .pip-btn, .tab-btn, .fullscreen-btn),
+.tile:not(.aside) .focus-btn { display: none; }
+.tile.aside .viewers { pointer-events: none; }
+.wall .tile.aside .empty-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: 14px; line-height: 1.35; overflow-wrap: anywhere; }
+.tile.aside .empty-text:empty { display: none; }
+.tile.aside .tile-action { margin-top: 8px; }
+.tile.aside .player-bar { padding: 16px 4px 2px; }
+.tile.aside .tile-label { left: 6px; bottom: 6px; max-width: calc(100% - 12px); }
+
+/* live em que ainda não entrei: o cartão inteiro é clicável */
+.wall.choosing .tile { max-width: min(100%, 640px); }
+.tile.available { cursor: pointer; border-color: transparent; }
+.tile.available .empty-text { color: var(--text); font-size: 18px; font-weight: 600; }
+.tile.available .tile-label { display: none; }
+.tile.available:hover .tile-action { filter: brightness(1.08); }
 
 /* ninguém ao vivo: aviso e um cartão pequeno por pessoa */
 .idle-note { flex: 0 0 100%; margin-bottom: 14px; text-align: center; }
@@ -413,8 +367,14 @@ input[type="password"]:focus {
 }
 
 /* cobre o vídeo enquanto não há imagem, para nunca sobrar uma tela preta sem explicação */
-.tile.showing .tile-empty { position: absolute; inset: 0; z-index: 1; display: grid; place-content: center; justify-items: center; background: #05070a; }
+.tile.showing .tile-empty,
+.tile.available .tile-empty { position: absolute; inset: 0; z-index: 1; display: grid; place-content: center; justify-items: center; background: #05070a; }
+.tile.available .tile-empty { background: var(--panel); }
+.tile.available:hover .tile-empty { background: var(--panel-2); }
 .tile-label, .tile-top { z-index: 2; }
+/* a etiqueta com o nome fica invisível sobre o volume: não pode capturar o mouse dele */
+.tile-label { pointer-events: none; }
+.player-bar { z-index: 3; }
 .empty-text { max-width: 42ch; }
 .empty-text:empty { display: none; }
 .tile-action { margin-top: 12px; }
@@ -460,7 +420,8 @@ input[type="password"]:focus {
 
 /* quem está assistindo: contagem sempre visível, nomes só ao passar o mouse no olho */
 .viewers { position: relative; display: none; }
-.tile.is-live .viewers { display: block; }
+.tile.is-live .viewers,
+.tile.available .viewers { display: block; }
 .viewers-count {
   display: block;
   padding: 4px 9px;
@@ -614,6 +575,8 @@ input[type="password"]:focus {
 .tile.has-screen-audio .pb-volume { display: flex; }
 /* o slider abre ao passar o mouse no volume, como no YouTube */
 .pb-volume .vol {
+  height: 38px; /* mesma altura do botão, para o mouse não escapar no caminho */
+  margin: 0;
   width: 0;
   opacity: 0;
   transition: width 0.2s, opacity 0.2s;
@@ -717,9 +680,6 @@ input[type="password"]:focus {
 
 /* celulares */
 @media (max-width: 560px) {
-  .lobby-card { padding: 30px 22px; border-radius: 16px; }
-  .lobby-sub { font-size: 14px; margin-bottom: 24px; }
-
   .wall { padding: 12px; gap: 12px; }
 
   .top-text { display: none; }
@@ -741,8 +701,6 @@ input[type="password"]:focus {
 /* celulares estreitos */
 @media (max-width: 380px) {
   .lobby { padding: 16px; }
-  .lobby-card { padding: 24px 18px; }
-  .lobby-title { font-size: 24px; }
   .wall { padding: 10px; }
 }
 
@@ -752,12 +710,11 @@ input[type="password"]:focus {
   .controls { padding: 2px 8px 4px; }
   .ctrl { gap: 1px; padding: 0; }
   .ctrl-icon { height: 34px; }
-  .lobby-card { padding: 22px; }
+  .brand { margin-bottom: 16px; }
   .lobby-sub { margin-bottom: 16px; }
   .join-form { gap: 12px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .live-dot, .tile[data-live="connecting"] .avatar { animation: none; }
-  .dice-btn:hover { transform: none; }
+  .tile[data-live="connecting"] .avatar { animation: none; }
 }
