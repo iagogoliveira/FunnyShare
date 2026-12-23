@@ -19,7 +19,9 @@ const PER_VIEWER_MAX = 6_000_000;
 const PER_VIEWER_MIN = 1_500_000;
 const videoBitrateFor = (viewers) =>
   Math.round(Math.min(PER_VIEWER_MAX, Math.max(PER_VIEWER_MIN, UPLOAD_BUDGET / Math.max(1, viewers))));
-const SCREEN_AUDIO_BITRATE = 128_000;
+// Opus estéreo a 256 kbps: praticamente transparente para música e jogos, e ainda
+// pouco perto do vídeo (até 6 Mbps por pessoa).
+const SCREEN_AUDIO_BITRATE = 256_000;
 
 // Pede só o som do que está sendo transmitido:
 // - janela: o som daquele aplicativo (Chrome 141+), não o do PC inteiro;
@@ -40,6 +42,8 @@ const DISPLAY_MEDIA = {
     echoCancellation: false,
     noiseSuppression: false,
     autoGainControl: false,
+    channelCount: { ideal: 2 },
+    sampleRate: { ideal: 48000 },
   },
   windowAudio: "window",
   systemAudio: "include",
@@ -445,6 +449,7 @@ function ensurePeer(peerId, name, { waitForOffer = false, watch = {} } = {}) {
     polite: selfId > peerId, // determinístico e oposto em cada lado do par
     makingOffer: false,
     ignoreOffer: false,
+    applyingAnswer: false,
     screenSenders: [],
     micSender: null,
     streams: new Map(), // streamId -> MediaStream (recebidos)
@@ -500,7 +505,7 @@ async function makeOffer(peerId, state) {
   const { pc } = state;
   try {
     state.makingOffer = true;
-    await pc.setLocalDescription();
+    if (!(await setStereoLocalDescription(pc, "offer"))) return;
     signal(peerId, { type: "offer", description: pc.localDescription });
     state.failedOffers = 0;
   } catch (err) {
@@ -562,6 +567,29 @@ function withStartBitrate(sdp, kbps) {
     }
     return section;
   }).join("");
+}
+
+// Por padrão o Chrome negocia Opus em mono, mesmo quando a captura é estéreo. Cada lado
+// precisa declarar que aceita estéreo na própria descrição. Se o navegador recusar a
+// alteração, segue com a descrição padrão.
+// Devolve false se, enquanto a oferta era criada, chegou uma oferta do outro lado: a nossa
+// perdeu a vez, e o Chrome pede uma nova negociação quando aquela terminar.
+async function setStereoLocalDescription(pc, type) {
+  const lostTurn = () => type === "offer" && pc.signalingState !== "stable";
+  const desc = type === "answer" ? await pc.createAnswer() : await pc.createOffer();
+  if (lostTurn()) return false;
+  try {
+    await pc.setLocalDescription({ type, sdp: withStereo(desc.sdp) });
+  } catch {
+    if (lostTurn()) return false;
+    await pc.setLocalDescription(desc);
+  }
+  return true;
+}
+function withStereo(sdp) {
+  const pt = sdp.match(/^a=rtpmap:(\d+) opus\/48000\/2/m)?.[1];
+  if (!pt) return sdp;
+  return sdp.replace(new RegExp(`^a=fmtp:${pt} (?!.*stereo=1).*$`, "gm"), (line) => `${line};stereo=1;sprop-stereo=1`);
 }
 
 // Ajusta o encoder das faixas da transmissão.
@@ -654,16 +682,22 @@ async function onNegotiation(msg) {
       const desc = msg.description;
       const offerCollision =
         desc.type === "offer" &&
-        (state.makingOffer || pc.signalingState !== "stable");
+        // uma resposta sendo aplicada já deixa a conexão livre: a oferta seguinte não é colisão
+        (state.makingOffer || (pc.signalingState !== "stable" && !state.applyingAnswer));
 
       state.ignoreOffer = !state.polite && offerCollision;
       if (state.ignoreOffer) return;
 
       // o valor inicial fica fixo por conexão: mudá-lo depois zeraria a estimativa do Chrome
       state.startKbps ??= Math.round((videoBitrateFor(viewerCount()) * 0.8) / 1000);
-      await pc.setRemoteDescription({ type: desc.type, sdp: withStartBitrate(desc.sdp, state.startKbps) });
+      state.applyingAnswer = desc.type === "answer";
+      try {
+        await pc.setRemoteDescription({ type: desc.type, sdp: withStartBitrate(desc.sdp, state.startKbps) });
+      } finally {
+        state.applyingAnswer = false;
+      }
       if (desc.type === "offer") {
-        await pc.setLocalDescription();
+        await setStereoLocalDescription(pc, "answer");
         signal(msg.from, { type: "answer", description: pc.localDescription });
         if (state.waitingForOffer) {
           state.waitingForOffer = false;

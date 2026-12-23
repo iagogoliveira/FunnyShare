@@ -561,7 +561,7 @@ input[type="text"]:focus {
 .live-badge {
   display: none;
   align-items: center; gap: 6px;
-  background: rgba(255, 77, 77, 0.16);
+  background: rgba(60, 10, 14, 0.85);
   border: 1px solid rgba(255, 77, 77, 0.5);
   color: #ff9a9a;
   border-radius: 999px;
