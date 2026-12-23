@@ -9,12 +9,14 @@ public static class JoinFailure
     public const string MissingPassword = "missing-password";
     public const string WrongPassword = "wrong-password";
     public const string TooManyAttempts = "too-many-attempts";
+    public const string InvalidInvite = "invalid-invite";
 }
 
 /// <summary>Métodos que o servidor chama no navegador.</summary>
 public interface IRoomClient
 {
-    Task Joined(string selfId, IReadOnlyList<Participant> peers, IReadOnlyList<IceServer> iceServers);
+    Task Joined(
+        string selfId, IReadOnlyList<Participant> peers, IReadOnlyList<IceServer> iceServers, RoomAccess access);
 
     /// <param name="reason">Um dos valores de <see cref="JoinFailure"/>.</param>
     Task JoinFailed(string reason);

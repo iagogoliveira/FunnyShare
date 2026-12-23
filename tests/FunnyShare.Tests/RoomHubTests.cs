@@ -7,7 +7,7 @@ namespace FunnyShare.Tests;
 
 public class RoomHubTests
 {
-    private readonly RoomRegistry _rooms = new();
+    private readonly RoomRegistry _rooms = new(new FakeClock());
     private readonly ConnectionLimiter _connections = new();
     private readonly PasswordAttemptLimiter _passwordAttempts = new();
     private readonly List<Delivery> _deliveries = [];
@@ -77,6 +77,50 @@ public class RoomHubTests
         await bia.Join("sala", "Bia", "segredo");
 
         Assert.Equal(new Delivery("bia", "JoinFailed", JoinFailure.TooManyAttempts), Assert.Single(_deliveries));
+    }
+
+    [Fact]
+    public async Task Convite_coloca_na_sala_e_avisa_quem_ja_estava()
+    {
+        var ana = Connect("ana");
+        await ana.Join("sala", "Ana", "segredo");
+        var code = await ana.CreateInvite(false);
+        _deliveries.Clear();
+
+        await Connect("bia").JoinByInvite(code, "Bia");
+
+        Assert.Equal("bia:Joined, ana:PeerJoined", Sent());
+    }
+
+    [Theory]
+    [InlineData("inventado")]
+    [InlineData(null)]
+    public async Task Convite_invalido_e_recusado(string? code)
+    {
+        await Connect("bia").JoinByInvite(code, "Bia");
+
+        Assert.Equal(new Delivery("bia", "JoinFailed", JoinFailure.InvalidInvite), Assert.Single(_deliveries));
+    }
+
+    [Fact]
+    public async Task Convites_em_excesso_tambem_derrubam_a_conexao()
+    {
+        var bia = Connect("bia");
+        for (var i = 0; i < 31; i++)
+            await bia.JoinByInvite("inventado", "Bia");
+
+        Assert.True(((FakeConnection)bia.Context).Aborted);
+    }
+
+    [Fact]
+    public async Task Rejoin_usa_a_chave_no_lugar_da_senha()
+    {
+        var key = _rooms.Join("sala", "segredo", new Participant("ana", "Ana")).Access!.Key;
+
+        await Connect("bia").Rejoin("sala", "Bia", "", key);
+        await Connect("caio").Rejoin("sala", "Caio", "", "errada");
+
+        Assert.Equal("bia:Joined, ana:PeerJoined, caio:JoinFailed", Sent());
     }
 
     [Fact]
