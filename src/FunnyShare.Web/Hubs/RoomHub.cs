@@ -11,6 +11,7 @@ namespace FunnyShare.Web.Hubs;
 public sealed class RoomHub(
     IRoomRegistry rooms,
     ConnectionLimiter connections,
+    PasswordAttemptLimiter passwordAttempts,
     TimeProvider clock,
     ILogger<RoomHub> logger) : Hub<IRoomClient>
 {
@@ -42,7 +43,7 @@ public sealed class RoomHub(
         await base.OnDisconnectedAsync(exception);
     }
 
-    public async Task Join(string? room, string? name)
+    public async Task Join(string? room, string? name, string? password)
     {
         var joinCount = Context.Items.TryGetValue(JoinCountKey, out var count) ? (int)count! + 1 : 1;
         Context.Items[JoinCountKey] = joinCount;
@@ -57,14 +58,37 @@ public sealed class RoomHub(
         if (roomId.Length == 0 || rooms.FindRoom(Context.ConnectionId) == roomId)
             return;
 
+        var secret = RoomInput.Password(password);
+        if (secret.Length == 0)
+        {
+            await Clients.Caller.JoinFailed(JoinFailure.MissingPassword);
+            return;
+        }
+
+        // Bloqueia antes de conferir: senão, daria para descobrir a senha mesmo acima do limite.
+        var address = Context.Items.TryGetValue(AddressKey, out var known) ? (string)known! : "";
+        if (passwordAttempts.IsBlocked(address))
+        {
+            await Clients.Caller.JoinFailed(JoinFailure.TooManyAttempts);
+            return;
+        }
+
         await LeaveCurrentRoomAsync();
 
         var self = new Participant(Context.ConnectionId, RoomInput.Name(name));
-        var others = rooms.Join(roomId, self);
-        if (others is null)
+        var (status, others) = rooms.Join(roomId, secret, self);
+        if (status == JoinStatus.WrongPassword)
+        {
+            passwordAttempts.RegisterFailure(address);
+            logger.LogWarning("Conexão {ConnectionId} recusada: senha da sala incorreta", self.Id);
+            await Clients.Caller.JoinFailed(JoinFailure.WrongPassword);
+            return;
+        }
+
+        if (status != JoinStatus.Joined)
             return;
 
-        // O código da sala funciona como senha, então não vai para o log.
+        // O código e a senha da sala dão acesso a ela, então não vão para o log.
         logger.LogInformation(
             "Conexão {ConnectionId} entrou em uma sala com {OtherCount} pessoa(s)", self.Id, others.Count);
 

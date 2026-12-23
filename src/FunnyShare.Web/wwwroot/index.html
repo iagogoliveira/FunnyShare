@@ -36,9 +36,17 @@
             <button type="button" id="dice-btn" class="dice-btn" title="Gerar código aleatório">⟳</button>
           </div>
         </label>
+        <label class="field">
+          <span class="field-label">Senha da sala</span>
+          <div class="room-row">
+            <input id="password-input" type="password" placeholder="combine com o seu grupo" maxlength="64" autocomplete="off" required />
+            <button type="button" id="show-password" class="show-btn" aria-pressed="false">Mostrar</button>
+          </div>
+        </label>
+        <p id="join-error" class="join-error" role="alert" hidden></p>
         <button type="submit" class="enter-btn">Entrar na sala</button>
       </form>
-      <p class="hint">Compartilhe o código com quem você quer que entre. Mesmo código = mesma sala.</p>
+      <p class="hint">Quem abre a sala escolhe a senha. Para entrar depois, é preciso o mesmo código e a mesma senha.</p>
     </div>
   </section>
 
@@ -66,10 +74,6 @@
         <main id="wall" class="wall">
           <!-- tiles injetadas aqui -->
         </main>
-        <div id="spotlight" class="spotlight" hidden>
-          <div id="spotlight-main" class="spotlight-main"></div>
-          <div id="spotlight-strip" class="spotlight-strip"></div>
-        </div>
       </div>
 
       <aside id="side" class="side">

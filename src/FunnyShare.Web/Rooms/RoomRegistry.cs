@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text;
+
 namespace FunnyShare.Web.Rooms;
 
 /// <summary>
@@ -7,22 +10,26 @@ namespace FunnyShare.Web.Rooms;
 public sealed class RoomRegistry : IRoomRegistry
 {
     private readonly Lock _lock = new();
-    private readonly Dictionary<string, Dictionary<string, Participant>> _rooms = [];
+    private readonly Dictionary<string, Room> _rooms = [];
     private readonly Dictionary<string, string> _roomByConnection = [];
 
-    public IReadOnlyList<Participant>? Join(string roomId, Participant participant)
+    public JoinResult Join(string roomId, string password, Participant participant)
     {
+        var passwordHash = SHA256.HashData(Encoding.UTF8.GetBytes(password));
         lock (_lock)
         {
-            if (!_roomByConnection.TryAdd(participant.Id, roomId))
-                return null;
+            if (_roomByConnection.ContainsKey(participant.Id))
+                return JoinResult.Refused(JoinStatus.AlreadyInRoom);
 
             if (!_rooms.TryGetValue(roomId, out var room))
-                _rooms[roomId] = room = [];
+                _rooms[roomId] = room = new Room(passwordHash, []);
+            else if (!CryptographicOperations.FixedTimeEquals(room.PasswordHash, passwordHash))
+                return JoinResult.Refused(JoinStatus.WrongPassword);
 
-            Participant[] others = [.. room.Values];
-            room.Add(participant.Id, participant);
-            return others;
+            Participant[] others = [.. room.Members.Values];
+            room.Members.Add(participant.Id, participant);
+            _roomByConnection.Add(participant.Id, roomId);
+            return new JoinResult(JoinStatus.Joined, others);
         }
     }
 
@@ -33,7 +40,7 @@ public sealed class RoomRegistry : IRoomRegistry
             if (!_roomByConnection.Remove(connectionId, out var roomId))
                 return [];
 
-            var room = _rooms[roomId];
+            var room = _rooms[roomId].Members;
             room.Remove(connectionId);
             if (room.Count == 0)
                 _rooms.Remove(roomId);
@@ -52,7 +59,7 @@ public sealed class RoomRegistry : IRoomRegistry
     {
         lock (_lock)
             return _roomByConnection.TryGetValue(connectionId, out var roomId)
-                ? _rooms[roomId][connectionId]
+                ? _rooms[roomId].Members[connectionId]
                 : null;
     }
 
@@ -60,7 +67,7 @@ public sealed class RoomRegistry : IRoomRegistry
     {
         lock (_lock)
             return _roomByConnection.TryGetValue(connectionId, out var roomId)
-                ? [.. _rooms[roomId].Values.Where(p => p.Id != connectionId)]
+                ? [.. _rooms[roomId].Members.Values.Where(p => p.Id != connectionId)]
                 : [];
     }
 
@@ -71,4 +78,6 @@ public sealed class RoomRegistry : IRoomRegistry
                 && _roomByConnection.TryGetValue(otherConnectionId, out var otherRoomId)
                 && roomId == otherRoomId;
     }
+
+    private sealed record Room(byte[] PasswordHash, Dictionary<string, Participant> Members);
 }

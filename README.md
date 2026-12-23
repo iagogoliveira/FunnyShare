@@ -47,11 +47,13 @@ dotnet test
 - Cabeçalhos: Content-Security-Policy, HSTS, X-Frame-Options, nosniff e Referrer-Policy.
 - O hub só aceita conexões vindas do próprio site.
 - Limites por IP (requisições e conexões) e por conexão (mensagens por segundo e entradas em salas).
+- Cada sala tem senha, conferida no servidor, que guarda só o hash e em memória. Depois de 10 senhas erradas em um minuto, o IP fica bloqueado até o minuto virar.
+- O link de convite não leva a senha.
 - O código da sala não vai para os logs e fica no fragmento `#` do link de convite.
 
 ## Limitações
 
-- O acesso à sala depende só do código. Ainda não há senha nem login.
+- Não há login. Quem abre a sala define a senha, e ela vale até a última pessoa sair.
 - A conexão usa servidores STUN públicos do Google. Redes corporativas mais restritas podem exigir um servidor TURN, que pode ser incluído na lista `ICE` de `wwwroot/client.js`.
 - Os participantes conseguem ver o IP uns dos outros, o que é normal em WebRTC P2P.
 - As salas ficam na memória, então o servidor roda em uma única instância.

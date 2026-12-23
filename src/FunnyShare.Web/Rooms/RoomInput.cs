@@ -5,6 +5,7 @@ public static class RoomInput
 {
     public const int MaxRoomLength = 64;
     public const int MaxNameLength = 40;
+    public const int MaxPasswordLength = 64;
     public const int MaxChatLength = 1000;
     public const string DefaultName = "Anônimo";
 
@@ -12,6 +13,8 @@ public static class RoomInput
 
     public static string Name(string? value) =>
         Clean(value, MaxNameLength) is { Length: > 0 } name ? name : DefaultName;
+
+    public static string Password(string? value) => Clean(value, MaxPasswordLength);
 
     public static string ChatText(string? value) => Clean(value, MaxChatLength);
 
