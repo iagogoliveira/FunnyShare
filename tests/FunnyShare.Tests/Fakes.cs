@@ -53,6 +53,7 @@ internal sealed class FakeClients(string callerId, List<Delivery> deliveries) : 
     private sealed class Recorder(IReadOnlyList<string> ids, List<Delivery> deliveries) : IRoomClient
     {
         public Task Joined(string selfId, IReadOnlyList<Participant> peers) => Add(nameof(Joined), peers);
+        public Task JoinFailed(string reason) => Add(nameof(JoinFailed), reason);
         public Task PeerJoined(Participant peer) => Add(nameof(PeerJoined), peer);
         public Task PeerLeft(string peerId) => Add(nameof(PeerLeft), peerId);
         public Task Signal(Participant from, SignalMessage message) => Add(nameof(Signal), message);

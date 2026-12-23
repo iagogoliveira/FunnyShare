@@ -2,10 +2,21 @@ using FunnyShare.Web.Rooms;
 
 namespace FunnyShare.Web.Hubs;
 
+/// <summary>Motivos de recusa que o navegador traduz em mensagem.</summary>
+public static class JoinFailure
+{
+    public const string MissingPassword = "missing-password";
+    public const string WrongPassword = "wrong-password";
+    public const string TooManyAttempts = "too-many-attempts";
+}
+
 /// <summary>Métodos que o servidor chama no navegador.</summary>
 public interface IRoomClient
 {
     Task Joined(string selfId, IReadOnlyList<Participant> peers);
+
+    /// <param name="reason">Um dos valores de <see cref="JoinFailure"/>.</param>
+    Task JoinFailed(string reason);
 
     Task PeerJoined(Participant peer);
 

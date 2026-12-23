@@ -28,6 +28,7 @@ public static class FunnyShareApp
         builder.Services.AddSingleton(TimeProvider.System);
         builder.Services.AddSingleton<IRoomRegistry, RoomRegistry>();
         builder.Services.AddSingleton<ConnectionLimiter>();
+        builder.Services.AddSingleton<PasswordAttemptLimiter>();
         builder.Services.AddSingleton<MessageRateFilter>();
 
         builder.Services.AddSignalR(options =>

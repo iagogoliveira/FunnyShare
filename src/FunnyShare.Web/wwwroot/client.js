@@ -55,6 +55,7 @@ let hub = null; // conexão SignalR com o servidor
 let selfId = null;
 let selfName = "";
 let roomId = "";
+let roomPassword = ""; // fica só na memória, para voltar à sala se a conexão cair
 let localStream = null;
 let micStream = null;
 let voiceOn = false;
@@ -65,10 +66,6 @@ const $ = (id) => document.getElementById(id);
 const lobby = $("lobby");
 const stage = $("stage");
 const wall = $("wall");
-const spotlight = $("spotlight");
-const spotlightMain = $("spotlight-main");
-const spotlightStrip = $("spotlight-strip");
-let focusedId = null;
 const shareBtn = $("share-btn");
 const shareLabel = $("share-label");
 const statusLine = $("status");
@@ -114,16 +111,38 @@ $("join-form").addEventListener("submit", (e) => {
   e.preventDefault();
   selfName = $("name-input").value.trim() || "Anônimo";
   roomId = $("room-input").value.trim().toLowerCase();
+  roomPassword = $("password-input").value.trim();
   if (!roomId) return;
+  if (!roomPassword) return showJoinError(JOIN_FAILURES["missing-password"]);
+  showJoinError("");
   connect();
 });
+
+$("show-password").addEventListener("click", (e) => {
+  const input = $("password-input");
+  const show = input.type === "password";
+  input.type = show ? "text" : "password";
+  e.currentTarget.textContent = show ? "Ocultar" : "Mostrar";
+  e.currentTarget.setAttribute("aria-pressed", String(show));
+});
+
+const JOIN_FAILURES = {
+  "missing-password": "Digite a senha da sala.",
+  "wrong-password": "Senha incorreta para esta sala.",
+  "too-many-attempts": "Muitas senhas erradas. Espere um minuto e tente de novo.",
+};
+
+function showJoinError(text) {
+  $("join-error").textContent = text;
+  $("join-error").hidden = !text;
+}
 
 $("leave-btn").addEventListener("click", () => location.reload());
 
 $("copy-btn").addEventListener("click", () => {
   const url = `${location.origin}${location.pathname}#room=${encodeURIComponent(roomId)}`;
   navigator.clipboard.writeText(url).then(
-    () => toast("Link de convite copiado."),
+    () => toast("Link copiado. Envie também a senha da sala."),
     () => toast("Não consegui copiar. Copie o código: " + roomId)
   );
 });
@@ -197,7 +216,7 @@ function fitLives(count) {
   const gap = 14;
   const width = wall.clientWidth - 36;
   const height = wall.clientHeight - 36;
-  if (width <= 0 || height <= 0) return; // modo teatro: a grade está escondida
+  if (width <= 0 || height <= 0) return; // a grade ainda não está na tela
   let best = 0;
   for (let cols = 1; cols <= count; cols++) {
     const rows = Math.ceil(count / cols);
@@ -338,6 +357,11 @@ async function connect() {
     onJoined(id, others);
     pending.splice(0).forEach((run) => run());
   });
+  connection.on("JoinFailed", (reason) => {
+    hub = null; // libera uma nova tentativa
+    connection.stop();
+    onJoinFailed(reason);
+  });
   connection.on("PeerJoined", whenJoined(onPeerJoined));
   connection.on("PeerLeft", whenJoined(onPeerLeft));
   connection.on("Chat", whenJoined(onChat));
@@ -353,21 +377,21 @@ async function connect() {
   connection.onreconnected(async () => {
     resetRoomForRejoin();
     try {
-      await connection.send("Join", roomId, selfName);
-      setStatus("Conexão restabelecida.");
+      await connection.send("Join", roomId, selfName, roomPassword);
     } catch {
       toast("Não consegui voltar para a sala. Recarregue a página.");
     }
   });
 
   connection.onclose(() => {
+    if (hub !== connection) return; // entrada recusada: a mensagem já foi mostrada
     setStatus("Conexão encerrada. Recarregue para voltar.");
     toast("A conexão com o servidor caiu. Recarregue a página para voltar.");
   });
 
   try {
     await connection.start();
-    await connection.send("Join", roomId, selfName);
+    await connection.send("Join", roomId, selfName, roomPassword);
   } catch {
     hub = null;
     toast("Não consegui conectar. Tente de novo.");
@@ -376,23 +400,36 @@ async function connect() {
 
 let rejoining = false;
 
+function onJoinFailed(reason) {
+  const text = JOIN_FAILURES[reason] || "Não consegui entrar na sala.";
+  if (rejoining) {
+    setStatus("Você saiu da sala. Recarregue a página para entrar de novo.");
+    toast(text);
+    return;
+  }
+  showJoinError(text);
+  $("password-input").select();
+}
+
 function resetRoomForRejoin() {
   rejoining = true;
   [...peers.keys()].forEach(removePeer);
   document.querySelector(`[data-tile="${selfId}"]`)?.remove();
   document.querySelector(`[data-person="${selfId}"]`)?.remove();
-  if (focusedId === selfId) focusedId = null;
   selfId = null;
-  relayout();
+  updateLivesOnly();
 }
 
 function onJoined(id, others) {
   selfId = id;
   if (rejoining) {
     rejoining = false;
+    setStatus("Conexão restabelecida.");
     appendSystem("Você voltou para a sala");
   } else {
     enterStage();
+    // também denuncia um código digitado errado, que abriria outra sala
+    if (!others.length) toast("Sala aberta. Quem entrar vai precisar desta senha.");
   }
   addTile(selfId, selfName, true);
   // restaura o que eu já estava transmitindo antes da queda
@@ -732,8 +769,7 @@ function removePeer(peerId) {
   if (tile) tile.remove();
   const row = document.querySelector(`[data-person="${peerId}"]`);
   if (row) row.remove();
-  if (focusedId === peerId) focusedId = null;
-  relayout();
+  updateLivesOnly();
 }
 
 // --- entrar e sair de cada live ---
@@ -779,7 +815,6 @@ function setWatching(peerId, on) {
   if (!state || !state.live || state.leftLive === !on) return;
   state.leftLive = !on;
   signal(peerId, { type: "watch", description: { on } });
-  if (!on && focusedId === peerId) toggleFocus(peerId);
   updateTileMedia(peerId);
 }
 
@@ -1152,17 +1187,12 @@ function addTile(id, name, isSelf) {
         ${isSelf ? "" : `<button class="pb-btn leave-live watch-toggle" title="Sair desta live">${ICONS.leave}</button>`}
         <button class="pb-btn stats-btn" title="Estatísticas da transmissão">${ICONS.stats}</button>
         <button class="pb-btn pip-btn" title="Janela flutuante">${ICONS.pip}</button>
-        <button class="pb-btn center-btn" title="Modo teatro">${ICONS.theater}</button>
         <button class="pb-btn tab-btn" title="Ocupar a aba inteira (t)">${ICONS.tab}</button>
         <button class="pb-btn fullscreen-btn" title="Tela cheia (f)">${ICONS.fullscreen}</button>
       </div>
     </div>
   `;
   wall.appendChild(tile);
-  tile.querySelector(".center-btn").addEventListener("click", (e) => {
-    e.stopPropagation();
-    toggleFocus(id);
-  });
   wirePlayerBar(tile);
   tile.querySelector(".tab-btn").addEventListener("click", (e) => {
     e.stopPropagation();
@@ -1196,7 +1226,7 @@ function addTile(id, name, isSelf) {
 
   renderParticipant(id, name, isSelf);
   applyOutputDevice(tile);
-  relayout();
+  updateLivesOnly();
 }
 
 // --- barra do player (estilo YouTube) ---
@@ -1206,8 +1236,6 @@ const ICONS = {
   volume: svg("M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"),
   muted: svg("M16.5 12A4.5 4.5 0 0 0 14 8v2.2l2.45 2.45c.03-.2.05-.41.05-.65zM19 12c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.8 8.8 0 0 0 21 12a9 9 0 0 0-7-8.77v2.06A7 7 0 0 1 19 12zM4.27 3 3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a9 9 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4 9.91 6.09 12 8.18V4z"),
   pip: svg("M19 11h-8v6h8v-6zm4 8V5a2 2 0 0 0-2-2H3a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h18a2 2 0 0 0 2-2zm-2 .02H3V4.97h18v14.05z"),
-  theater: svg("M19 6H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2zm0 10H5V8h14v8z"),
-  theaterExit: svg("M17 8H7a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4a2 2 0 0 0-2-2zm0 6H7v-4h10v4z"),
   fullscreen: svg("M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"),
   tab: svg("M21 3H3a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h18a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zm0 16H3V8h18v11z"),
   tabExit: svg("M21 3H3a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h18a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zm0 16H3V5h18v14zM5 15h6v2H5v-2zm0-3h6v2H5v-2z"),
@@ -1514,47 +1542,6 @@ function refreshParticipant(id, hasVoice, hasScreenAudio) {
   if (quiet) quiet.hidden = hasVoice || hasScreenAudio;
   const tile = document.querySelector(`[data-tile="${id}"]`);
   if (tile) tile.classList.toggle("has-screen-audio", hasScreenAudio);
-}
-
-// --- modo foco (centralizar uma tela) ---
-function toggleFocus(id) {
-  focusedId = focusedId === id ? null : id;
-  relayout();
-}
-
-function relayout() {
-  const tiles = [...document.querySelectorAll("[data-tile]")];
-  const hasFocus = focusedId && document.querySelector(`[data-tile="${focusedId}"]`);
-
-  if (hasFocus) {
-    wall.hidden = true;
-    spotlight.hidden = false;
-    tiles.forEach((t) => {
-      const focused = t.dataset.tile === focusedId;
-      t.classList.toggle("focused", focused);
-      t.classList.toggle("thumb", !focused);
-      const btn = t.querySelector(".center-btn");
-      if (btn) {
-        btn.innerHTML = focused ? ICONS.theaterExit : ICONS.theater;
-        btn.title = focused ? "Voltar à grade" : "Modo teatro";
-      }
-      (focused ? spotlightMain : spotlightStrip).appendChild(t);
-    });
-  } else {
-    focusedId = null;
-    spotlight.hidden = true;
-    wall.hidden = false;
-    tiles.forEach((t) => {
-      t.classList.remove("focused", "thumb");
-      const btn = t.querySelector(".center-btn");
-      if (btn) {
-        btn.innerHTML = ICONS.theater;
-        btn.title = "Modo teatro";
-      }
-      wall.appendChild(t);
-    });
-  }
-  updateLivesOnly();
 }
 
 // Guarda um stream recebido e revê a exibição da tela dessa pessoa.
