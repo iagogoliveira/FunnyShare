@@ -68,6 +68,7 @@ const stage = $("stage");
 const wall = $("wall");
 const shareBtn = $("share-btn");
 const shareLabel = $("share-label");
+const switchBtn = $("switch-btn");
 const statusLine = $("status");
 const peopleCount = $("people-count");
 const roomCodeEl = $("room-code");
@@ -151,6 +152,7 @@ shareBtn.addEventListener("click", () => {
   if (localStream) stopSharing();
   else startSharing();
 });
+switchBtn.addEventListener("click", startSharing);
 
 // --- chat ---
 $("chat-form").addEventListener("submit", (e) => {
@@ -200,35 +202,39 @@ function setSideOpen(open, { remember = true } = {}) {
   if (remember && !isPhone.matches) {
     try { localStorage.setItem(SIDE_KEY, open ? "aberto" : "fechado"); } catch {}
   }
-  updateLivesOnly();
+  updateWall();
 }
 
-// Com o painel fechado e alguém ao vivo, mostra só as transmissões, no centro
-// e no maior tamanho que couber. Sem ninguém ao vivo, volta a mostrar todos.
-function updateLivesOnly() {
+// Com o painel fechado e alguém ao vivo, mostra só as transmissões.
+// Sem ninguém ao vivo, volta a mostrar todos.
+function updateWall() {
   const lives = document.querySelectorAll(".tile.is-live").length;
-  const on = sideEl.hidden && !isPhone.matches && lives > 0;
-  stage.classList.toggle("lives-only", on);
-  if (on) fitLives(lives);
+  const livesOnly = sideEl.hidden && !isPhone.matches && lives > 0;
+  stage.classList.toggle("lives-only", livesOnly);
+  fitTiles(livesOnly ? lives : wall.children.length);
 }
 
-function fitLives(count) {
-  const gap = 14;
-  const width = wall.clientWidth - 36;
-  const height = wall.clientHeight - 36;
-  if (width <= 0 || height <= 0) return; // a grade ainda não está na tela
+// Deixa as telas no maior tamanho em que todas cabem sem rolagem. No celular elas
+// ficam uma embaixo da outra, cada uma cabendo inteira na área visível.
+function fitTiles(count) {
+  const style = getComputedStyle(wall);
+  const gap = parseFloat(style.columnGap) || 0;
+  const width = wall.clientWidth - 2 * parseFloat(style.paddingLeft);
+  const height = wall.clientHeight - 2 * parseFloat(style.paddingTop);
+  if (width <= 0 || height <= 0) return; // a sala ainda não está na tela
+  const visible = isPhone.matches ? 1 : count;
   let best = 0;
-  for (let cols = 1; cols <= count; cols++) {
-    const rows = Math.ceil(count / cols);
+  for (let cols = 1; cols <= visible; cols++) {
+    const rows = Math.ceil(visible / cols);
     const byWidth = (width - gap * (cols - 1)) / cols;
     const byHeight = ((height - gap * (rows - 1)) / rows) * (16 / 9);
     best = Math.max(best, Math.min(byWidth, byHeight));
   }
-  wall.style.setProperty("--live-width", `${Math.floor(Math.max(best, 240))}px`);
+  wall.style.setProperty("--tile-width", `${Math.floor(Math.max(best, 240))}px`);
 }
 
-new ResizeObserver(() => updateLivesOnly()).observe(wall);
-isPhone.addEventListener("change", () => updateLivesOnly());
+new ResizeObserver(() => updateWall()).observe(wall);
+isPhone.addEventListener("change", () => updateWall());
 
 function setTab(tab) {
   const isPeople = tab === "people";
@@ -417,7 +423,7 @@ function resetRoomForRejoin() {
   document.querySelector(`[data-tile="${selfId}"]`)?.remove();
   document.querySelector(`[data-person="${selfId}"]`)?.remove();
   selfId = null;
-  updateLivesOnly();
+  updateWall();
 }
 
 function onJoined(id, others) {
@@ -769,7 +775,7 @@ function removePeer(peerId) {
   if (tile) tile.remove();
   const row = document.querySelector(`[data-person="${peerId}"]`);
   if (row) row.remove();
-  updateLivesOnly();
+  updateWall();
 }
 
 // --- entrar e sair de cada live ---
@@ -934,21 +940,32 @@ function warnIfVoicesCanLeak(videoTrack, audioTrack) {
   }
 }
 
+// Abre o seletor do navegador. Se já houver uma live no ar, ela continua enquanto a
+// pessoa escolhe, e só é trocada se a escolha for confirmada.
 async function startSharing() {
+  if (shareBtn.disabled) return; // o seletor já está aberto
+  shareBtn.disabled = switchBtn.disabled = true;
+  let picked;
   try {
-    localStream = await navigator.mediaDevices.getDisplayMedia(DISPLAY_MEDIA);
+    picked = await navigator.mediaDevices.getDisplayMedia(DISPLAY_MEDIA);
   } catch {
     return; // usuário cancelou
+  } finally {
+    shareBtn.disabled = switchBtn.disabled = false;
   }
 
-  const vt = localStream.getVideoTracks()[0];
-  screenSource = vt ? createScreenSource(vt) : null;
-  const at = localStream.getAudioTracks()[0];
+  const vt = picked.getVideoTracks()[0];
+  const at = picked.getAudioTracks()[0];
   if (at && "contentHint" in at) at.contentHint = "music";
   warnIfVoicesCanLeak(vt, at);
-
   // se o usuário parar pela barra do navegador
   vt.addEventListener("ended", stopSharing);
+
+  // confere só agora: a live pode ter sido encerrada com o seletor aberto
+  if (localStream) return switchSource(vt, at);
+
+  localStream = picked;
+  screenSource = createScreenSource(vt);
 
   // adiciona faixas de tela a todas as conexões -> dispara renegociação
   for (const state of peers.values()) addScreenTracksToPeer(state);
@@ -960,9 +977,52 @@ async function startSharing() {
   shareLabel.textContent = "Parar de compartilhar";
   setStatus("Você está transmitindo sua tela ao vivo.");
 
-  // mostra o botão de áudio da transmissão
+  // mostra os botões de quem está transmitindo
+  switchBtn.hidden = false;
   micBtn.hidden = false;
   updateMicButton();
+}
+
+// Troca o que está sendo transmitido sem encerrar a live. O MediaStream continua o mesmo,
+// então quem assiste só vê a imagem mudar.
+function switchSource(vt, at) {
+  const oldVideo = localStream.getVideoTracks()[0];
+  const oldAudio = localStream.getAudioTracks()[0];
+  if (at && oldAudio) at.enabled = oldAudio.enabled; // quem estava mudo continua mudo
+
+  screenSource?.stop();
+  screenSource = createScreenSource(vt);
+  for (const track of [oldVideo, oldAudio]) {
+    if (!track) continue;
+    localStream.removeTrack(track);
+    track.stop();
+  }
+  localStream.addTrack(vt);
+  if (at) localStream.addTrack(at);
+
+  for (const state of peers.values()) replaceScreenTracks(state, oldAudio, at);
+  attachStream(selfId, localStream, true);
+  updateMicButton();
+}
+
+function replaceScreenTracks(state, oldAudio, newAudio) {
+  if (!state.screenSenders.length) return; // esta pessoa não está assistindo
+  const failed = (err) => console.error("troca de tela", err);
+  const audioSender = oldAudio && state.screenSenders.find((s) => s.track === oldAudio);
+  const videoSender = state.screenSenders.find((s) => s !== audioSender);
+  videoSender?.replaceTrack(screenSource.track).then(() => applyEncoding(videoSender)).catch(failed);
+
+  if (audioSender && newAudio) {
+    audioSender.replaceTrack(newAudio).catch(failed);
+  } else if (audioSender) {
+    // a nova fonte não tem som: tira a faixa, senão o volume continuaria aparecendo
+    state.pc.removeTrack(audioSender);
+    state.screenSenders = state.screenSenders.filter((s) => s !== audioSender);
+  } else if (newAudio) {
+    const sender = state.pc.addTrack(newAudio, localStream);
+    state.screenSenders.push(sender);
+    applyEncoding(sender);
+  }
 }
 
 function updateMicButton() {
@@ -1074,6 +1134,7 @@ function stopSharing() {
   shareLabel.textContent = "Compartilhar minha tela";
   setStatus("Você parou de transmitir.");
 
+  switchBtn.hidden = true;
   micBtn.hidden = true;
   micBtn.classList.remove("muted", "no-audio");
 }
@@ -1166,7 +1227,6 @@ function addTile(id, name, isSelf) {
         <span class="viewers-count">👁 0</span>
         <div class="viewers-list"></div>
       </div>
-      <div class="live-badge">● AO VIVO</div>
     </div>
     <div class="tile-label">
       <span>${escapeHtml(name)}</span>
@@ -1226,7 +1286,7 @@ function addTile(id, name, isSelf) {
 
   renderParticipant(id, name, isSelf);
   applyOutputDevice(tile);
-  updateLivesOnly();
+  updateWall();
 }
 
 // --- barra do player (estilo YouTube) ---
@@ -1646,7 +1706,7 @@ function setTileLive(id, live) {
   tile.classList.toggle("is-live", live);
 
   // conta quantos estão ao vivo para a barra de status
-  updateLivesOnly();
+  updateWall();
   const liveCount = document.querySelectorAll(".tile.is-live").length;
   if (liveCount === 0 && !localStream) {
     setStatus("Conectado. Ninguém está transmitindo ainda.");
