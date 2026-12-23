@@ -20,25 +20,28 @@
       <h1 id="lobby-title">Entre em uma sala</h1>
       <p id="lobby-sub" class="lobby-sub">Assista e transmita telas ao vivo com o seu grupo.</p>
 
-      <form id="join-form" class="join-form" autocomplete="off">
-        <label class="field">
-          <span>Seu nome</span>
-          <input id="name-input" type="text" maxlength="40" required />
-        </label>
+      <form id="join-form" class="join-form" autocomplete="off" novalidate>
+        <div class="field">
+          <label for="name-input">Seu nome</label>
+          <input id="name-input" type="text" maxlength="40" aria-describedby="name-error" required />
+          <span id="name-error" class="field-error" hidden></span>
+        </div>
         <div id="room-fields" class="room-fields">
           <div class="field">
             <label for="room-input">Código da sala</label>
             <div class="input-row">
-              <input id="room-input" type="text" maxlength="30" required />
+              <input id="room-input" type="text" maxlength="30" aria-describedby="room-error" required />
               <button type="button" id="dice-btn" class="text-btn">Gerar código</button>
             </div>
+            <span id="room-error" class="field-error" hidden></span>
           </div>
           <div class="field">
             <label for="password-input">Senha da sala</label>
             <div class="input-row">
-              <input id="password-input" type="password" maxlength="64" autocomplete="off" aria-describedby="password-hint" required />
+              <input id="password-input" type="password" maxlength="64" autocomplete="off" aria-describedby="password-error password-hint" required />
               <button type="button" id="show-password" class="text-btn" aria-pressed="false">Mostrar</button>
             </div>
+            <span id="password-error" class="field-error" hidden></span>
             <span id="password-hint" class="hint">Se a sala ainda não existe, esta será a senha dela.</span>
           </div>
         </div>
@@ -82,7 +85,7 @@
         </div>
         <div id="pane-chat" class="side-pane" hidden>
           <div id="chat-messages" class="chat-messages" role="log"></div>
-          <form id="chat-form" class="chat-form" autocomplete="off">
+          <form id="chat-form" class="chat-form" autocomplete="off" novalidate>
             <input id="chat-input" type="text" placeholder="Mensagem" aria-label="Mensagem" maxlength="1000" required />
             <button type="submit" class="chat-send" aria-label="Enviar"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M2 21 23 12 2 3v7l15 2-15 2v7z"/></svg></button>
           </form>
