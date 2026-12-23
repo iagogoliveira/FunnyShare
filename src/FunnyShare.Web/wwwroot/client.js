@@ -1498,14 +1498,14 @@ function wirePlayerBar(tile) {
     tile.classList.add("controls-on");
     clearTimeout(timer);
     timer = setTimeout(() => {
-      if (!tile.querySelector(".player-bar:hover")) tile.classList.remove("controls-on");
+      if (!tile.querySelector(".player-bar:hover, .viewers:hover")) tile.classList.remove("controls-on");
     }, 2500);
   };
   tile.addEventListener("mousemove", show);
   tile.addEventListener("mouseleave", () => { clearTimeout(timer); tile.classList.remove("controls-on"); });
   tile.addEventListener("focusin", show);
   tile.addEventListener("touchstart", (e) => {
-    if (e.target.closest(".player-bar")) return show();
+    if (e.target.closest(".player-bar, .viewers")) return show();
     if (tile.classList.contains("controls-on")) tile.classList.remove("controls-on");
     else show();
   }, { passive: true });
