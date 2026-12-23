@@ -1,3 +1,4 @@
+using FunnyShare.Web.Ice;
 using FunnyShare.Web.Rooms;
 
 namespace FunnyShare.Web.Hubs;
@@ -13,7 +14,7 @@ public static class JoinFailure
 /// <summary>Métodos que o servidor chama no navegador.</summary>
 public interface IRoomClient
 {
-    Task Joined(string selfId, IReadOnlyList<Participant> peers);
+    Task Joined(string selfId, IReadOnlyList<Participant> peers, IReadOnlyList<IceServer> iceServers);
 
     /// <param name="reason">Um dos valores de <see cref="JoinFailure"/>.</param>
     Task JoinFailed(string reason);

@@ -26,6 +26,15 @@ Abra <http://localhost:3000> em duas abas com o mesmo código de sala. Cada aba 
 
 No Visual Studio, abra `FunnyShare.sln` e pressione F5.
 
+## TURN (celular no 4G/5G e redes restritas)
+
+Muitas redes móveis e corporativas, e Wi-Fi que isolam os aparelhos entre si, não deixam um navegador falar direto com o outro. Nesses casos, um servidor TURN retransmite a live, ainda criptografada de ponta a ponta.
+
+1. No painel da Cloudflare, abra **Realtime > TURN Server** e crie uma chave.
+2. Configure no servidor as variáveis `TURN_KEY_ID` (id da chave) e `TURN_KEY_API_TOKEN` (segredo, exibido só na criação).
+
+O segredo fica no servidor. O navegador recebe apenas credenciais temporárias, e só depois de acertar a senha da sala.
+
 ## Testes
 
 ```bash
@@ -37,6 +46,7 @@ dotnet test
 | Pasta | O que tem |
 |---|---|
 | `src/FunnyShare.Web/Hubs` | Hub do SignalR: entrada na sala, sinalização e chat |
+| `src/FunnyShare.Web/Ice` | Credenciais temporárias do servidor TURN |
 | `src/FunnyShare.Web/Rooms` | Estado das salas em memória e validação das entradas |
 | `src/FunnyShare.Web/Security` | Limites de uso, checagem de origem e cabeçalhos |
 | `src/FunnyShare.Web/wwwroot` | Página, estilo e lógica WebRTC do navegador |
@@ -54,6 +64,6 @@ dotnet test
 ## Limitações
 
 - Não há login. Quem abre a sala define a senha, e ela vale até a última pessoa sair.
-- A conexão usa servidores STUN públicos do Google. Redes corporativas mais restritas podem exigir um servidor TURN, que pode ser incluído na lista `ICE` de `wwwroot/client.js`.
+- Sem um servidor TURN configurado, a live não conecta em boa parte das redes 4G/5G e corporativas.
 - Os participantes conseguem ver o IP uns dos outros, o que é normal em WebRTC P2P.
 - As salas ficam na memória, então o servidor roda em uma única instância.

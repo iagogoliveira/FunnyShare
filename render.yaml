@@ -5,3 +5,8 @@ services:
     plan: free            # troque para "starter" para ficar sempre no ar
     dockerfilePath: ./Dockerfile
     healthCheckPath: /healthz
+    envVars:               # TURN da Cloudflare, para funcionar no 4G/5G (veja o README)
+      - key: TURN_KEY_ID
+        sync: false
+      - key: TURN_KEY_API_TOKEN
+        sync: false

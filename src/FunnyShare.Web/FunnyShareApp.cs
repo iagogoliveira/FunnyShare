@@ -1,5 +1,6 @@
 using System.Threading.RateLimiting;
 using FunnyShare.Web.Hubs;
+using FunnyShare.Web.Ice;
 using FunnyShare.Web.Rooms;
 using FunnyShare.Web.Security;
 using Microsoft.AspNetCore.Http.Connections;
@@ -30,6 +31,13 @@ public static class FunnyShareApp
         builder.Services.AddSingleton<ConnectionLimiter>();
         builder.Services.AddSingleton<PasswordAttemptLimiter>();
         builder.Services.AddSingleton<MessageRateFilter>();
+        // Único na aplicação, para reaproveitar a credencial. O tempo curto evita prender a entrada na sala.
+        builder.Services.AddSingleton<IIceServerProvider>(services =>
+            ActivatorUtilities.CreateInstance<CloudflareTurnProvider>(services, new HttpClient(
+                new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(10) })
+            {
+                Timeout = TimeSpan.FromSeconds(3),
+            }));
 
         builder.Services.AddSignalR(options =>
         {

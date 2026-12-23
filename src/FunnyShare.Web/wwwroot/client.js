@@ -68,6 +68,9 @@ const stage = $("stage");
 const wall = $("wall");
 const shareBtn = $("share-btn");
 const shareLabel = $("share-label");
+// celulares não oferecem captura de tela na web: neles a sala é só para assistir e conversar
+const canShare = !!navigator.mediaDevices?.getDisplayMedia && !navigator.userAgentData?.mobile;
+shareBtn.hidden = !canShare;
 const switchBtn = $("switch-btn");
 const statusLine = $("status");
 const peopleCount = $("people-count");
@@ -75,8 +78,7 @@ const roomCodeEl = $("room-code");
 const micBtn = $("mic-btn");
 const sideEl = $("side");
 const chatMessages = $("chat-messages");
-// o contador aparece em dois lugares: no botão do topo e na aba do painel
-const chatUnreadBadges = document.querySelectorAll(".chat-unread");
+const chatUnread = $("chat-unread");
 const peopleList = $("people-list");
 const micSelect = $("mic-select");
 const spkSelect = $("spk-select");
@@ -170,48 +172,69 @@ $("chat-form").addEventListener("submit", (e) => {
   input.focus();
 });
 
-$("people-toggle").addEventListener("click", () => toggleSide("people"));
-$("chat-toggle").addEventListener("click", () => toggleSide("chat"));
-$("side-close").addEventListener("click", () => setSideOpen(false));
-$("side-toggle").addEventListener("click", () => setSideOpen(sideEl.hidden));
-$("tab-btn-people").addEventListener("click", () => setTab("people"));
-$("tab-btn-chat").addEventListener("click", () => setTab("chat"));
+$("people-toggle").addEventListener("click", () => togglePanel("people"));
+$("chat-toggle").addEventListener("click", () => togglePanel("chat"));
+$("side-close").addEventListener("click", () => showPanel(null));
 
-// Abre na aba pedida. Se ela já está aberta, o mesmo botão fecha o painel.
-function toggleSide(tab) {
-  const alreadyOpen = !sideEl.hidden && !$(`pane-${tab}`).hidden;
-  if (alreadyOpen) return setSideOpen(false);
-  setSideOpen(true);
-  setTab(tab);
-}
-
-// --- painel lateral e modo "só as lives" ---
-const SIDE_KEY = "funnyshare.painel";
+// --- painel lateral: mostra Pessoas ou Chat, um de cada vez ---
+const PANEL_KEY = "funnyshare.painel";
+const PANELS = { people: "Pessoas", chat: "Chat" };
 const isPhone = window.matchMedia("(max-width: 760px)");
 
-// No computador, lembra a escolha. No celular o painel é uma gaveta e sempre começa fechado.
-function sideStartsOpen() {
-  if (isPhone.matches) return false;
-  try { return localStorage.getItem(SIDE_KEY) !== "fechado"; } catch { return true; }
+// No computador, lembra a escolha. No celular o painel cobre a live, então começa fechado.
+function savedPanel() {
+  if (isPhone.matches) return null;
+  try {
+    const saved = localStorage.getItem(PANEL_KEY);
+    return Object.hasOwn(PANELS, saved) ? saved : null;
+  } catch { return null; }
 }
 
-function setSideOpen(open, { remember = true } = {}) {
-  sideEl.hidden = !open;
-  $("side-toggle").textContent = open ? "Só as lives" : "Mostrar painel";
-  if (open && !$("pane-chat").hidden) clearUnread();
+function togglePanel(name) {
+  const open = $(`${name}-toggle`).getAttribute("aria-expanded") === "true";
+  showPanel(open ? null : name);
+  if (!open && name === "chat" && !isPhone.matches) $("chat-input").focus();
+}
+
+function showPanel(name, { remember = true } = {}) {
+  sideEl.hidden = !name;
+  for (const [id, title] of Object.entries(PANELS)) {
+    const on = id === name;
+    $(`pane-${id}`).hidden = !on;
+    $(`${id}-toggle`).setAttribute("aria-expanded", String(on));
+    if (on) $("side-title").textContent = title;
+  }
+  if (name === "chat") {
+    clearUnread();
+    chatMessages.scrollTop = chatMessages.scrollHeight;
+  }
   if (remember && !isPhone.matches) {
-    try { localStorage.setItem(SIDE_KEY, open ? "aberto" : "fechado"); } catch {}
+    try { localStorage.setItem(PANEL_KEY, name || ""); } catch {}
   }
   updateWall();
 }
 
-// Com o painel fechado e alguém ao vivo, mostra só as transmissões.
-// Sem ninguém ao vivo, volta a mostrar todos.
+// --- ajustes de áudio ---
+function setSettingsOpen(open) {
+  $("settings").hidden = !open;
+  $("settings-btn").setAttribute("aria-expanded", String(open));
+  if (open) refreshDevices();
+}
+$("settings-btn").addEventListener("click", () => setSettingsOpen($("settings").hidden));
+document.addEventListener("click", (e) => {
+  if (!e.target.closest("#settings, #settings-btn")) setSettingsOpen(false);
+});
+
+// Com alguém ao vivo, mostra só as lives. Sem ninguém, mostra quem está na sala.
 function updateWall() {
-  const lives = document.querySelectorAll(".tile.is-live").length;
-  const livesOnly = sideEl.hidden && !isPhone.matches && lives > 0;
-  stage.classList.toggle("lives-only", livesOnly);
-  fitTiles(livesOnly ? lives : wall.children.length);
+  const lives = wall.querySelectorAll(".tile.showing").length;
+  wall.classList.toggle("idle", lives === 0);
+  const left = !!wall.querySelector(".tile.live-left");
+  $("idle-title").textContent = left ? "Você saiu da live" : "Ninguém está transmitindo";
+  $("idle-text").textContent = left
+    ? "Ela continua no ar. Entre de novo quando quiser."
+    : canShare ? "Compartilhe sua tela para começar." : "Quando alguém transmitir, a live aparece aqui.";
+  if (lives) fitTiles(lives);
 }
 
 // Deixa as telas no maior tamanho em que todas cabem sem rolagem. No celular elas
@@ -235,15 +258,6 @@ function fitTiles(count) {
 
 new ResizeObserver(() => updateWall()).observe(wall);
 isPhone.addEventListener("change", () => updateWall());
-
-function setTab(tab) {
-  const isPeople = tab === "people";
-  $("pane-people").hidden = !isPeople;
-  $("pane-chat").hidden = isPeople;
-  $("tab-btn-people").classList.toggle("active", isPeople);
-  $("tab-btn-chat").classList.toggle("active", !isPeople);
-  if (!isPeople) clearUnread();
-}
 
 // --- seletores de dispositivo de áudio ---
 async function refreshDevices() {
@@ -330,11 +344,15 @@ micBtn.addEventListener("click", () => {
 });
 
 // --- chat de voz ---
+// O primeiro clique liga o microfone; os seguintes silenciam e reativam.
 $("voice-btn").addEventListener("click", () => {
-  if (voiceOn) stopVoice();
+  if (voiceOn) toggleVoiceMute();
   else startVoice();
 });
-$("voice-mute").addEventListener("click", toggleVoiceMute);
+$("voice-leave").addEventListener("click", () => {
+  stopVoice();
+  setSettingsOpen(false);
+});
 
 // --- sinalização ---
 async function connect() {
@@ -359,7 +377,8 @@ async function connect() {
     else pending.push(() => handler(...args));
   };
 
-  connection.on("Joined", (id, others) => {
+  connection.on("Joined", (id, others, iceServers) => {
+    if (iceServers?.length) ICE.iceServers = iceServers; // inclui TURN, quando configurado
     onJoined(id, others);
     pending.splice(0).forEach((run) => run());
   });
@@ -391,7 +410,7 @@ async function connect() {
 
   connection.onclose(() => {
     if (hub !== connection) return; // entrada recusada: a mensagem já foi mostrada
-    setStatus("Conexão encerrada. Recarregue para voltar.");
+    setStatus("Sem conexão. Recarregue a página.");
     toast("A conexão com o servidor caiu. Recarregue a página para voltar.");
   });
 
@@ -409,7 +428,7 @@ let rejoining = false;
 function onJoinFailed(reason) {
   const text = JOIN_FAILURES[reason] || "Não consegui entrar na sala.";
   if (rejoining) {
-    setStatus("Você saiu da sala. Recarregue a página para entrar de novo.");
+    setStatus("Você saiu da sala. Recarregue a página.");
     toast(text);
     return;
   }
@@ -430,7 +449,7 @@ function onJoined(id, others) {
   selfId = id;
   if (rejoining) {
     rejoining = false;
-    setStatus("Conexão restabelecida.");
+    setStatus("");
     appendSystem("Você voltou para a sala");
   } else {
     enterStage();
@@ -441,7 +460,7 @@ function onJoined(id, others) {
   // restaura o que eu já estava transmitindo antes da queda
   if (localStream) {
     attachStream(selfId, localStream, true);
-    setTileLive(selfId, true);
+    setSelfLive(true);
   }
   if (voiceOn) updateSelfVoice();
   others.forEach((p) => {
@@ -500,6 +519,9 @@ function ensurePeer(peerId, name, { waitForOffer = false, watch = {} } = {}) {
     failedOffers: 0,
     restarts: 0,
     blankSince: 0,
+    unreachable: false, // desistiu de conectar sozinho; a pessoa pode tentar de novo
+    needsTap: false, // o navegador só toca o vídeo depois de um toque
+    localTypes: new Set(), // tipos de rota encontrados, para diagnóstico
     watching: true, // esta pessoa assiste à minha live
     live: false, // esta pessoa está transmitindo
     viewers: [], // quem assiste à live dela
@@ -511,7 +533,9 @@ function ensurePeer(peerId, name, { waitForOffer = false, watch = {} } = {}) {
   pc.onnegotiationneeded = () => makeOffer(peerId, state);
 
   pc.onicecandidate = ({ candidate }) => {
-    if (candidate) signal(peerId, { type: "ice-candidate", candidate });
+    if (!candidate) return;
+    if (candidate.type) state.localTypes.add(candidate.type);
+    signal(peerId, { type: "ice-candidate", candidate });
   };
 
   // Registra os streams que chegam. A voz vem num stream só de áudio;
@@ -528,9 +552,8 @@ function ensurePeer(peerId, name, { waitForOffer = false, watch = {} } = {}) {
   };
 
   pc.onconnectionstatechange = () => {
-    if (["failed", "disconnected", "closed"].includes(pc.connectionState)) {
-      setTileLive(peerId, false);
-    }
+    state.blankSince = 0; // cada etapa da conexão tem o próprio prazo
+    updateTileMedia(peerId);
   };
 
   if (waitForOffer) return state;
@@ -692,23 +715,52 @@ function recreatePeer(peerId, waitForOffer) {
   updateTileMedia(peerId);
 }
 
-// Se alguém está transmitindo e nenhum quadro foi exibido em alguns segundos,
-// refaz a conexão com essa pessoa (no máximo 3 vezes).
+// Se alguém está transmitindo e nenhum quadro chega, refaz a conexão com essa pessoa.
+// Enquanto a rede ainda negocia, espera mais: no celular isso leva vários segundos, e
+// recomeçar cedo demais impediria a conexão de fechar.
+const BLANK_LIMIT = { connected: { wait: 4000, restarts: 3 }, failed: { wait: 0, restarts: 1 } };
+const CONNECTING_LIMIT = { wait: 15000, restarts: 1 };
+
 setInterval(async () => {
   for (const [peerId, state] of [...peers]) {
     const receiver = state.pc.getReceivers().find((r) => r.track.kind === "video" && isScreenLive(state, r.track));
-    if (!receiver) { state.blankSince = 0; continue; }
-    const report = await receiver.getStats();
-    const decoded = [...report.values()].find((s) => s.type === "inbound-rtp")?.framesDecoded || 0;
-    if (peers.get(peerId) !== state) continue;
-    if (decoded > 0) { state.blankSince = 0; state.restarts = 0; continue; }
+    if (state.leftLive || state.needsTap || (!receiver && !state.live)) { state.blankSince = 0; continue; }
+    const network = state.pc.connectionState;
+    if (receiver && network !== "failed") {
+      const report = await receiver.getStats();
+      const decoded = [...report.values()].find((s) => s.type === "inbound-rtp")?.framesDecoded || 0;
+      if (peers.get(peerId) !== state) continue;
+      if (decoded > 0) {
+        state.blankSince = 0;
+        state.restarts = 0;
+        if (state.unreachable) { state.unreachable = false; updateTileMedia(peerId); }
+        continue;
+      }
+    }
     state.blankSince ||= Date.now();
-    if (Date.now() - state.blankSince < 4000 || state.restarts >= 3) continue;
+    const limit = BLANK_LIMIT[network] || CONNECTING_LIMIT;
+    if (state.unreachable || Date.now() - state.blankSince < limit.wait) continue;
+    if (state.restarts >= limit.restarts) {
+      state.unreachable = true;
+      updateTileMedia(peerId);
+      continue;
+    }
     console.warn("sem imagem, refazendo a conexão com", peerId);
-    recreatePeer(peerId, true);
-    signal(peerId, { type: "restart" });
+    restartPeer(peerId);
   }
 }, 1000);
+
+function restartPeer(peerId) {
+  recreatePeer(peerId, true);
+  signal(peerId, { type: "restart" });
+}
+
+function retryLive(peerId) {
+  const state = peers.get(peerId);
+  if (!state) return;
+  restartPeer(peerId);
+  peers.get(peerId).restarts = 0;
+}
 
 const isScreenLive = (state, track) =>
   track.readyState === "live" && [...state.streams.values()].some((s) => s.getTracks().includes(track));
@@ -957,6 +1009,7 @@ async function startSharing() {
   const vt = picked.getVideoTracks()[0];
   const at = picked.getAudioTracks()[0];
   if (at && "contentHint" in at) at.contentHint = "music";
+  if (!at) toast("Esta fonte não envia som. Para ter som, marque a opção de áudio ao escolher.");
   warnIfVoicesCanLeak(vt, at);
   // se o usuário parar pela barra do navegador
   vt.addEventListener("ended", stopSharing);
@@ -971,15 +1024,13 @@ async function startSharing() {
   for (const state of peers.values()) addScreenTracksToPeer(state);
 
   attachStream(selfId, localStream, true);
-  setTileLive(selfId, true);
+  setSelfLive(true);
   announceLive();
   shareBtn.classList.add("sharing");
-  shareLabel.textContent = "Parar de compartilhar";
-  setStatus("Você está transmitindo sua tela ao vivo.");
+  shareLabel.textContent = "Parar live";
 
   // mostra os botões de quem está transmitindo
   switchBtn.hidden = false;
-  micBtn.hidden = false;
   updateMicButton();
 }
 
@@ -1025,25 +1076,12 @@ function replaceScreenTracks(state, oldAudio, newAudio) {
   }
 }
 
+// Som da própria live. Sem som na captura, não há o que ligar ou desligar.
 function updateMicButton() {
   const audio = localStream && localStream.getAudioTracks()[0];
-  if (!audio) {
-    micBtn.classList.add("no-audio");
-    micBtn.classList.remove("muted");
-    $("mic-icon").textContent = "🔇";
-    $("mic-label").textContent = "Sem áudio na captura";
-    return;
-  }
-  micBtn.classList.remove("no-audio");
-  if (audio.enabled) {
-    micBtn.classList.remove("muted");
-    $("mic-icon").textContent = "🔊";
-    $("mic-label").textContent = "Áudio ligado";
-  } else {
-    micBtn.classList.add("muted");
-    $("mic-icon").textContent = "🔇";
-    $("mic-label").textContent = "Áudio mudo";
-  }
+  micBtn.hidden = !audio;
+  micBtn.classList.toggle("off", !!audio && !audio.enabled);
+  $("mic-label").textContent = audio && !audio.enabled ? "Ligar som da live" : "Mutar som da live";
 }
 
 // --- chat de voz (microfone) ---
@@ -1067,7 +1105,7 @@ async function startVoice() {
   updateVoiceButtons();
   updateSelfVoice();
   refreshDevices(); // agora com permissão, os nomes dos dispositivos aparecem
-  toast("Você entrou no áudio da sala.");
+  toast("Microfone ligado. A sala já ouve você.");
 }
 
 function stopVoice() {
@@ -1090,21 +1128,13 @@ function toggleVoiceMute() {
 }
 
 function updateVoiceButtons() {
-  const voiceBtn = $("voice-btn");
-  const muteBtn = $("voice-mute");
-  if (!voiceOn) {
-    voiceBtn.classList.remove("active");
-    voiceBtn.textContent = "🎙️ Entrar no áudio";
-    muteBtn.hidden = true;
-    return;
-  }
-  voiceBtn.classList.add("active");
-  voiceBtn.textContent = "🚪 Sair do áudio";
-  muteBtn.hidden = false;
-  const t = micStream && micStream.getAudioTracks()[0];
-  const muted = t ? !t.enabled : false;
-  muteBtn.classList.toggle("muted", muted);
-  muteBtn.textContent = muted ? "🔇 Microfone mudo" : "🔊 Microfone ligado";
+  const speaking = voiceOn && !!micStream?.getAudioTracks()[0]?.enabled;
+  const btn = $("voice-btn");
+  btn.classList.toggle("off", !speaking);
+  btn.classList.toggle("on", speaking);
+  btn.setAttribute("aria-pressed", String(speaking));
+  $("voice-label").textContent = speaking ? "Silenciar" : voiceOn ? "Ativar microfone" : "Ligar microfone";
+  $("voice-leave").hidden = !voiceOn;
 }
 
 function updateSelfVoice() {
@@ -1128,15 +1158,13 @@ function stopSharing() {
 
   attachStream(selfId, null, true);
   closeViewersOf(document.querySelector(`[data-tile="${selfId}"]`));
-  setTileLive(selfId, false);
+  setSelfLive(false);
   announceLive();
   shareBtn.classList.remove("sharing");
-  shareLabel.textContent = "Compartilhar minha tela";
-  setStatus("Você parou de transmitir.");
+  shareLabel.textContent = "Compartilhar tela";
 
   switchBtn.hidden = true;
-  micBtn.hidden = true;
-  micBtn.classList.remove("muted", "no-audio");
+  updateMicButton();
 }
 
 // --- interface / mural ---
@@ -1147,13 +1175,11 @@ function enterStage() {
 
   // estado inicial do chat
   chatMessages.innerHTML =
-    '<p class="chat-empty">Ninguém escreveu ainda.<br>Diga um oi. 👋</p>';
+    '<p class="chat-empty">Nenhuma mensagem ainda.</p>';
 
-  setTab("people");
   refreshDevices();
 
-  // no celular o painel começa recolhido para não cobrir a tela
-  setSideOpen(sideStartsOpen(), { remember: false });
+  showPanel(savedPanel(), { remember: false });
 }
 
 // --- mensagens de chat ---
@@ -1162,16 +1188,25 @@ function clearChatEmpty() {
   if (empty) empty.remove();
 }
 
+// Mensagens seguidas da mesma pessoa ficam juntas: nome e hora só na primeira.
+const GROUP_MS = 5 * 60_000;
+let lastMessage = null; // { author, ts }
+
 function appendMessage(name, text, ts, kind) {
   clearChatEmpty();
+  const mine = kind === "mine";
+  const author = `${kind}:${name}`;
+  const grouped = lastMessage?.author === author && ts - lastMessage.ts < GROUP_MS;
+  lastMessage = { author, ts };
+
   const div = document.createElement("div");
-  div.className = "msg" + (kind === "mine" ? " mine" : "");
+  div.className = `msg${mine ? " mine" : ""}${grouped ? " grouped" : ""}`;
   div.innerHTML = `
-    <div class="msg-meta">
-      <span class="msg-name">${escapeHtml(name)}</span>
+    ${grouped ? "" : `<div class="msg-meta">
+      <span class="msg-name">${mine ? "Você" : escapeHtml(name)}</span>
       <span class="msg-time">${formatTime(ts)}</span>
-    </div>
-    <div class="msg-text">${escapeHtml(text)}</div>
+    </div>`}
+    <div class="msg-text" title="${formatTime(ts)}">${escapeHtml(text)}</div>
   `;
   chatMessages.appendChild(div);
   chatMessages.scrollTop = chatMessages.scrollHeight;
@@ -1179,6 +1214,7 @@ function appendMessage(name, text, ts, kind) {
 
 function appendSystem(text) {
   clearChatEmpty();
+  lastMessage = null;
   const div = document.createElement("div");
   div.className = "msg-system";
   div.textContent = text;
@@ -1193,15 +1229,13 @@ function formatTime(ts) {
 
 function bumpUnread() {
   unread += 1;
-  chatUnreadBadges.forEach((badge) => {
-    badge.textContent = unread > 99 ? "99+" : String(unread);
-    badge.hidden = false;
-  });
+  chatUnread.textContent = unread > 99 ? "99+" : String(unread);
+  chatUnread.hidden = false;
 }
 
 function clearUnread() {
   unread = 0;
-  chatUnreadBadges.forEach((badge) => { badge.hidden = true; });
+  chatUnread.hidden = true;
 }
 
 function initials(name) {
@@ -1217,8 +1251,8 @@ function addTile(id, name, isSelf) {
   tile.innerHTML = `
     <div class="tile-empty">
       <div class="avatar">${initials(name)}</div>
-      <div class="empty-text">${isSelf ? "Sua tela aparece aqui quando você compartilha" : "Aguardando transmissão"}</div>
-      ${isSelf ? "" : '<button class="join-live watch-toggle" hidden>▶ Assistir</button>'}
+      <div class="empty-text"></div>
+      ${isSelf ? "" : '<button class="tile-action" hidden></button>'}
     </div>
     <video autoplay playsinline ${isSelf ? "muted" : ""} hidden></video>
     ${isSelf ? "" : '<audio class="voice-sink" autoplay hidden></audio>'}
@@ -1229,10 +1263,10 @@ function addTile(id, name, isSelf) {
       </div>
     </div>
     <div class="tile-label">
-      <span>${escapeHtml(name)}</span>
+      <span class="voice-mark" title="Microfone ligado">${ICONS.mic}</span>
+      <span class="tile-name">${escapeHtml(name)}</span>
       ${isSelf ? '<span class="you">· você</span>' : ""}
     </div>
-    <div class="voice-badge">🎙️ no áudio</div>
     <button class="back-to-room" title="Voltar para a sala (Esc)">← Voltar para a sala</button>
     <pre class="stats-box" hidden></pre>
     <div class="player-bar">
@@ -1244,7 +1278,7 @@ function addTile(id, name, isSelf) {
         </div>`}
       </div>
       <div class="pb-right">
-        ${isSelf ? "" : `<button class="pb-btn leave-live watch-toggle" title="Sair desta live">${ICONS.leave}</button>`}
+        ${isSelf ? "" : `<button class="pb-btn leave-live" title="Sair desta live">${ICONS.leave}</button>`}
         <button class="pb-btn stats-btn" title="Estatísticas da transmissão">${ICONS.stats}</button>
         <button class="pb-btn pip-btn" title="Janela flutuante">${ICONS.pip}</button>
         <button class="pb-btn tab-btn" title="Ocupar a aba inteira (t)">${ICONS.tab}</button>
@@ -1279,10 +1313,19 @@ function addTile(id, name, isSelf) {
     video.addEventListener("dblclick", () => toggleFullscreen(tile, video));
     if (!isSelf) wireScreenAudio(tile, id);
   }
-  tile.querySelectorAll(".watch-toggle").forEach((btn) => btn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    setWatching(id, btn.classList.contains("join-live"));
-  }));
+  if (!isSelf) {
+    tile.querySelector(".leave-live").addEventListener("click", (e) => {
+      e.stopPropagation();
+      setWatching(id, false);
+    });
+    tile.querySelector(".tile-action").addEventListener("click", (e) => {
+      e.stopPropagation();
+      LIVE_STATES[tile.dataset.live]?.act?.(id);
+    });
+    // o primeiro quadro tira o aviso de "conectando"
+    const video = tile.querySelector("video");
+    ["loadeddata", "playing", "emptied"].forEach((name) => video.addEventListener(name, () => updateTileMedia(id)));
+  }
 
   renderParticipant(id, name, isSelf);
   applyOutputDevice(tile);
@@ -1293,6 +1336,7 @@ function addTile(id, name, isSelf) {
 const svg = (path) =>
   `<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="${path}"/></svg>`;
 const ICONS = {
+  mic: svg("M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"),
   volume: svg("M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"),
   muted: svg("M16.5 12A4.5 4.5 0 0 0 14 8v2.2l2.45 2.45c.03-.2.05-.41.05-.65zM19 12c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.8 8.8 0 0 0 21 12a9 9 0 0 0-7-8.77v2.06A7 7 0 0 1 19 12zM4.27 3 3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a9 9 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4 9.91 6.09 12 8.18V4z"),
   pip: svg("M19 11h-8v6h8v-6zm4 8V5a2 2 0 0 0-2-2H3a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h18a2 2 0 0 0 2-2zm-2 .02H3V4.97h18v14.05z"),
@@ -1466,7 +1510,9 @@ function fillTab(tile) {
 
 document.addEventListener("keydown", (e) => {
   // com a tela cheia aberta, o Esc é dela
-  if (e.key === "Escape" && !document.fullscreenElement) fillTab(null);
+  if (e.key !== "Escape" || document.fullscreenElement) return;
+  fillTab(null);
+  setSettingsOpen(false);
 });
 
 // O botão de tela cheia vira "Sair" enquanto ela está aberta.
@@ -1481,6 +1527,7 @@ document.addEventListener("fullscreenchange", () => {
 // Fecha a janela flutuante e a tela cheia quando a transmissão daquela tela acaba.
 function closeViewersOf(tile) {
   if (!tile) return;
+  if (statsTimers.has(tile)) toggleStats(tile);
   const video = tile.querySelector("video");
   if (document.pictureInPictureElement === video) document.exitPictureInPicture().catch(() => {});
   if (document.fullscreenElement === tile) document.exitFullscreen().catch(() => {});
@@ -1501,16 +1548,9 @@ function renderParticipant(id, name, isSelf) {
     </div>
     ${isSelf ? "" : `
     <button class="person-live" hidden></button>
-    <div class="person-controls">
-      <div class="ctl ctl-voice" hidden>
-        <button class="mute-btn mute-voice" title="Silenciar voz">🎙️</button>
-        <input class="vol vol-voice" type="range" min="0" max="100" value="100" title="Volume da voz" />
-      </div>
-      <div class="ctl ctl-screen" hidden>
-        <button class="mute-btn mute-screen" title="Silenciar transmissão">🔊</button>
-        <input class="vol vol-screen" type="range" min="0" max="100" value="100" title="Volume da transmissão" />
-      </div>
-      <div class="person-quiet">Sem áudio no momento</div>
+    <div class="ctl ctl-voice" hidden>
+      <button class="mute-btn mute-voice" aria-label="Silenciar a voz de ${escapeHtml(name)}">${ICONS.volume}</button>
+      <input class="vol vol-voice" type="range" min="0" max="100" value="100" aria-label="Volume da voz de ${escapeHtml(name)}" />
     </div>`}
   `;
   peopleList.appendChild(row);
@@ -1529,7 +1569,7 @@ function wireParticipant(row, id) {
   const muteVoice = row.querySelector(".mute-voice");
   const volVoice = row.querySelector(".vol-voice");
 
-  const setVoiceIcon = (m) => { muteVoice.textContent = m ? "🔇" : "🎙️"; muteVoice.classList.toggle("off", m); };
+  const setVoiceIcon = (m) => { muteVoice.innerHTML = m ? ICONS.muted : ICONS.volume; muteVoice.classList.toggle("off", m); };
 
   muteVoice.addEventListener("click", () => {
     const { audio } = tileMedia(id);
@@ -1547,12 +1587,10 @@ function wireParticipant(row, id) {
     setVoiceIcon(audio.muted);
   });
 
-  wireScreenAudio(row, id);
   row.querySelector(".person-live").addEventListener("click", () => setWatching(id, peers.get(id)?.leftLive));
 }
 
-// O volume da transmissão aparece no painel e em cima da própria tela.
-// Os dois controles mexem no mesmo vídeo e ficam sempre iguais.
+// Volume da transmissão, na barra em cima da própria tela.
 function wireScreenAudio(container, id) {
   const mute = container.querySelector(".mute-screen");
   const vol = container.querySelector(".vol-screen");
@@ -1574,32 +1612,16 @@ function setScreenVolume(id, volume, muted) {
   if (!video) return;
   video.volume = volume;
   video.muted = muted;
-  const places = [
-    document.querySelector(`[data-tile="${id}"]`),
-    document.querySelector(`[data-person="${id}"]`),
-  ];
-  for (const place of places) {
-    if (!place) continue;
-    const vol = place.querySelector(".vol-screen");
-    const mute = place.querySelector(".mute-screen");
-    if (vol) vol.value = muted ? 0 : Math.round(volume * 100);
-    if (mute) {
-      if (mute.classList.contains("pb-btn")) mute.innerHTML = muted ? ICONS.muted : ICONS.volume;
-      else mute.textContent = muted ? "🔇" : "🔊";
-      mute.classList.toggle("off", muted);
-    }
-  }
+  const tile = document.querySelector(`[data-tile="${id}"]`);
+  const mute = tile.querySelector(".mute-screen");
+  tile.querySelector(".vol-screen").value = muted ? 0 : Math.round(volume * 100);
+  mute.innerHTML = muted ? ICONS.muted : ICONS.volume;
+  mute.classList.toggle("off", muted);
 }
 
 function refreshParticipant(id, hasVoice, hasScreenAudio) {
-  const row = document.querySelector(`[data-person="${id}"]`);
-  if (!row) return;
-  const cv = row.querySelector(".ctl-voice");
-  const cs = row.querySelector(".ctl-screen");
-  const quiet = row.querySelector(".person-quiet");
-  if (cv) cv.hidden = !hasVoice;
-  if (cs) cs.hidden = !hasScreenAudio;
-  if (quiet) quiet.hidden = hasVoice || hasScreenAudio;
+  const voice = document.querySelector(`[data-person="${id}"] .ctl-voice`);
+  if (voice) voice.hidden = !hasVoice;
   const tile = document.querySelector(`[data-tile="${id}"]`);
   if (tile) tile.classList.toggle("has-screen-audio", hasScreenAudio);
 }
@@ -1617,15 +1639,57 @@ function registerInboundStream(peerId, stream) {
   updateTileMedia(peerId);
 }
 
-// Alguns navegadores bloqueiam vídeo com som que começa sozinho e deixam tudo preto.
-// Nesse caso toca sem som e avisa como ligar.
+// Alguns navegadores bloqueiam vídeo com som que começa sozinho. Nesse caso toca sem som
+// e avisa como ligar. Se nem sem som ele deixa (iPhone economizando bateria), pede um toque.
 function playScreen(video, peerId) {
   video.play().catch((err) => {
     if (err.name !== "NotAllowedError") return;
     setScreenVolume(peerId, video.volume, true);
-    video.play().catch(() => {});
-    toast("Seu navegador bloqueou o som. Clique no alto-falante da transmissão para ligar.");
+    video.play().then(
+      () => toast("Seu navegador bloqueou o som. Toque no alto-falante da live para ligar."),
+      (again) => {
+        const state = peers.get(peerId);
+        if (again.name !== "NotAllowedError" || !state) return;
+        state.needsTap = true;
+        updateTileMedia(peerId);
+      });
   });
+}
+
+function playAfterTap(peerId) {
+  const { video } = tileMedia(peerId);
+  const state = peers.get(peerId);
+  if (!video || !state) return;
+  state.needsTap = false;
+  playScreen(video, peerId);
+  updateTileMedia(peerId);
+}
+
+// O que a tela de cada pessoa mostra enquanto não há imagem.
+const LIVE_STATES = {
+  none: {},
+  left: { text: "Você saiu desta live", action: "Assistir", act: (id) => setWatching(id, true) },
+  connecting: { text: "Conectando à live…" },
+  tap: { text: "Seu navegador pediu um toque para começar", action: "Assistir", act: playAfterTap },
+  failed: { action: "Tentar de novo", act: retryLive },
+  playing: {},
+};
+
+function liveState(state, video, hasStream) {
+  if (!state.live && !hasStream) return "none";
+  if (state.leftLive) return "left";
+  if (state.needsTap) return "tap";
+  if (state.unreachable) return "failed";
+  const hasImage = hasStream && video.readyState >= 2 && state.pc.connectionState !== "failed";
+  return hasImage ? "playing" : "connecting";
+}
+
+function failureText(state) {
+  if (state.pc.connectionState === "connected") {
+    return "A conexão abriu, mas a imagem não chegou. Peça para reiniciarem a live.";
+  }
+  const routes = [...state.localTypes].join(", ") || "nenhuma";
+  return `Sua rede não deixou conectar à live. Tente outra rede. (rotas: ${routes})`;
 }
 
 // Separa tela (stream com vídeo) de voz (stream só de áudio) e liga cada
@@ -1664,20 +1728,26 @@ function updateTileMedia(peerId) {
 
   if (!hasScreenVideo) closeViewersOf(tile);
   video.hidden = !hasScreenVideo;
-  empty.style.display = hasScreenVideo ? "none" : "";
-  const left = state.live && state.leftLive;
-  tile.classList.toggle("live-left", left);
-  tile.querySelector(".join-live").hidden = !left;
-  tile.querySelector(".empty-text").textContent = left
-    ? "Ao vivo, mas você saiu desta live"
-    : state.live ? "Conectando à live…" : "Aguardando transmissão";
+
+  const status = liveState(state, video, hasScreenVideo);
+  const info = LIVE_STATES[status];
+  tile.dataset.live = status;
+  empty.hidden = status === "playing";
+  tile.querySelector(".empty-text").textContent = status === "failed" ? failureText(state) : info.text || "";
+  const action = tile.querySelector(".tile-action");
+  action.hidden = !info.action;
+  action.textContent = info.action || "";
+  tile.classList.toggle("live-left", status === "left");
+  tile.classList.toggle("showing", status !== "none" && status !== "left");
+
   const liveBtn = document.querySelector(`[data-person="${peerId}"] .person-live`);
   if (liveBtn) {
-    liveBtn.hidden = !state.live;
-    liveBtn.textContent = left ? "▶ Assistir à live" : "Sair da live";
-    liveBtn.classList.toggle("join", left);
+    liveBtn.hidden = status === "none";
+    liveBtn.textContent = status === "left" ? "Assistir" : "Sair da live";
+    liveBtn.classList.toggle("join", status === "left");
   }
-  setTileLive(peerId, hasScreenVideo);
+  tile.classList.toggle("is-live", status === "playing");
+  updateWall();
   tile.classList.toggle("has-voice", hasVoice);
 
   refreshParticipant(peerId, hasVoice, hasScreenAudio);
@@ -1692,36 +1762,32 @@ function attachStream(id, stream, isSelf) {
   if (stream) {
     video.srcObject = stream;
     video.hidden = false;
-    empty.style.display = "none";
+    empty.hidden = true;
   } else {
     video.srcObject = null;
     video.hidden = true;
-    empty.style.display = "block";
+    empty.hidden = false;
   }
 }
 
-function setTileLive(id, live) {
-  const tile = document.querySelector(`[data-tile="${id}"]`);
+function setSelfLive(live) {
+  const tile = document.querySelector(`[data-tile="${selfId}"]`);
   if (!tile) return;
   tile.classList.toggle("is-live", live);
-
-  // conta quantos estão ao vivo para a barra de status
+  tile.classList.toggle("showing", live);
   updateWall();
-  const liveCount = document.querySelectorAll(".tile.is-live").length;
-  if (liveCount === 0 && !localStream) {
-    setStatus("Conectado. Ninguém está transmitindo ainda.");
-  } else if (!localStream) {
-    setStatus(`${liveCount} pessoa(s) transmitindo agora.`);
-  }
 }
 
 function updateCount() {
   const n = peers.size + 1;
-  peopleCount.textContent = `${n} na sala`;
+  peopleCount.textContent = String(n);
+  $("people-toggle").title = n === 1 ? "Só você na sala" : `${n} pessoas na sala`;
 }
 
+// Só aparece quando há algo errado com a conexão.
 function setStatus(text) {
   statusLine.textContent = text;
+  statusLine.hidden = !text;
 }
 
 let toastTimer;

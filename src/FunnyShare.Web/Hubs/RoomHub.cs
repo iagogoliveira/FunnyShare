@@ -1,3 +1,4 @@
+using FunnyShare.Web.Ice;
 using FunnyShare.Web.Rooms;
 using FunnyShare.Web.Security;
 using Microsoft.AspNetCore.SignalR;
@@ -12,6 +13,7 @@ public sealed class RoomHub(
     IRoomRegistry rooms,
     ConnectionLimiter connections,
     PasswordAttemptLimiter passwordAttempts,
+    IIceServerProvider iceServers,
     TimeProvider clock,
     ILogger<RoomHub> logger) : Hub<IRoomClient>
 {
@@ -73,6 +75,9 @@ public sealed class RoomHub(
             return;
         }
 
+        // Busca antes de entrar: depois de entrar, a apresentação à sala não pode esperar.
+        var ice = await iceServers.GetAsync();
+
         await LeaveCurrentRoomAsync();
 
         var self = new Participant(Context.ConnectionId, RoomInput.Name(name));
@@ -92,7 +97,7 @@ public sealed class RoomHub(
         logger.LogInformation(
             "Conexão {ConnectionId} entrou em uma sala com {OtherCount} pessoa(s)", self.Id, others.Count);
 
-        await Clients.Caller.Joined(self.Id, others);
+        await Clients.Caller.Joined(self.Id, others, ice);
         await Clients.Clients(Ids(others)).PeerJoined(self);
     }
 
