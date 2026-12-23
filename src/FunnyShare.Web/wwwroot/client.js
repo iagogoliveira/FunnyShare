@@ -347,6 +347,10 @@ function fitFocus(others) {
   wall.style.setProperty("--main-width", `${Math.floor(main)}px`);
   wall.style.setProperty("--aside-width", `${Math.floor(aside)}px`);
   wall.style.setProperty("--aside-count", Math.max(others, 1));
+  // A última linha absorve a sobra, para a pilha começar no topo da principal. Com uma lateral
+  // ou nenhuma só existe essa linha: repeat(0) não vale no CSS e criaria uma linha a mais.
+  const fixedRows = others > 1 ? `repeat(${others - 1}, ${(Math.floor(aside) / RATIO).toFixed(2)}px) ` : "";
+  wall.style.setProperty("--focus-rows", `${fixedRows}max-content`);
 }
 
 // Deixa as telas no maior tamanho em que todas cabem sem rolagem. No celular elas

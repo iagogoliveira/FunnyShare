@@ -206,8 +206,7 @@ input[type="password"]:focus { outline: none; box-shadow: 0 0 0 2px var(--teal);
 .wall.focus {
   display: grid;
   grid-template-columns: var(--main-width) var(--aside-width);
-  /* a última linha absorve a sobra, para a pilha começar no topo da principal */
-  grid-template-rows: repeat(calc(var(--aside-count) - 1), calc(var(--aside-width) * 9 / 16)) auto;
+  grid-template-rows: var(--focus-rows);
   align-items: start;
 }
 .wall.focus .tile.main { grid-area: 1 / 1 / span var(--aside-count) / auto; width: var(--main-width); }
@@ -216,7 +215,7 @@ input[type="password"]:focus { outline: none; box-shadow: 0 0 0 2px var(--teal);
 /* com muitas lives a lateral rola e a principal continua à vista */
 .wall.focus .tile.main:not(.tab-full) { position: sticky; top: 0; z-index: 4; }
 
-.wall.stacked { grid-template-columns: repeat(2, var(--aside-width)); grid-template-rows: none; }
+.wall.stacked { grid-template-columns: repeat(2, var(--aside-width)); grid-template-rows: none; grid-auto-rows: max-content; }
 .wall.stacked .tile.main { grid-area: 1 / 1 / auto / -1; }
 .wall.stacked .tile.aside { grid-column: auto; }
 
@@ -233,6 +232,13 @@ input[type="password"]:focus { outline: none; box-shadow: 0 0 0 2px var(--teal);
 .wall .tile.aside .empty-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: 14px; line-height: 1.35; overflow-wrap: anywhere; }
 .tile.aside .empty-text:empty { display: none; }
 .tile.aside .tile-action { margin-top: 8px; }
+/* cartões bem pequenos, quando há muitas lives */
+.tile.aside { container-type: inline-size; }
+@container (max-width: 175px) {
+  .tile.aside .tile-empty { padding: 4px; }
+  .wall .tile.aside .empty-text { font-size: 13px; line-height: 1.2; }
+  .tile.aside .tile-action { min-height: 30px; margin-top: 4px; }
+}
 .tile.aside .player-bar { padding: 16px 4px 2px; }
 .tile.aside .tile-label { left: 6px; bottom: 6px; max-width: calc(100% - 12px); }
 
