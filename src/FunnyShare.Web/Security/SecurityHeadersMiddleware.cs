@@ -22,7 +22,7 @@ public sealed class SecurityHeadersMiddleware(RequestDelegate next)
         headers.XContentTypeOptions = "nosniff";
         headers["Referrer-Policy"] = "no-referrer";
         headers.StrictTransportSecurity = "max-age=15552000";
-        headers["Permissions-Policy"] = "microphone=(self), camera=(), geolocation=()";
+        headers["Permissions-Policy"] = "microphone=(self), camera=(self), geolocation=()";
         return next(context);
     }
 }

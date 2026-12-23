@@ -45,23 +45,33 @@ public sealed class RoomHub(
         await base.OnDisconnectedAsync(exception);
     }
 
-    public async Task Join(string? room, string? name, string? password)
+    public Task Join(string? room, string? name, string? password) => JoinRoomAsync(room, name, password, "");
+
+    /// <summary>Volta para a sala depois de uma queda, com a chave recebida ao entrar.</summary>
+    public Task Rejoin(string? room, string? name, string? password, string? key) =>
+        JoinRoomAsync(room, name, password, RoomInput.Secret(key));
+
+    public async Task JoinByInvite(string? code, string? name)
     {
-        var joinCount = Context.Items.TryGetValue(JoinCountKey, out var count) ? (int)count! + 1 : 1;
-        Context.Items[JoinCountKey] = joinCount;
-        if (joinCount > MaxJoinsPerConnection)
-        {
-            logger.LogWarning("Conexão {ConnectionId} encerrada: excesso de entradas em salas", Context.ConnectionId);
-            Context.Abort();
+        if (CountJoin())
+            await EnterAsync(name, self => rooms.JoinByInvite(RoomInput.Secret(code), self));
+    }
+
+    /// <summary>Devolve o código de um novo convite. Qualquer pessoa da sala pode convidar.</summary>
+    public Task<string?> CreateInvite(bool cancelOthers) =>
+        Task.FromResult(rooms.CreateInvite(Context.ConnectionId, cancelOthers));
+
+    private async Task JoinRoomAsync(string? room, string? name, string? password, string key)
+    {
+        if (!CountJoin())
             return;
-        }
 
         var roomId = RoomInput.RoomId(room);
         if (roomId.Length == 0 || rooms.FindRoom(Context.ConnectionId) == roomId)
             return;
 
         var secret = RoomInput.Password(password);
-        if (secret.Length == 0)
+        if (secret.Length == 0 && key.Length == 0)
         {
             await Clients.Caller.JoinFailed(JoinFailure.MissingPassword);
             return;
@@ -75,30 +85,49 @@ public sealed class RoomHub(
             return;
         }
 
+        var status = await EnterAsync(name, self => rooms.Join(roomId, secret, self, key));
+        if (status == JoinStatus.WrongPassword)
+            passwordAttempts.RegisterFailure(address);
+    }
+
+    private async Task<JoinStatus> EnterAsync(string? name, Func<Participant, JoinResult> enter)
+    {
         // Busca antes de entrar: depois de entrar, a apresentação à sala não pode esperar.
         var ice = await iceServers.GetAsync();
 
         await LeaveCurrentRoomAsync();
 
         var self = new Participant(Context.ConnectionId, RoomInput.Name(name));
-        var (status, others) = rooms.Join(roomId, secret, self);
-        if (status == JoinStatus.WrongPassword)
+        var (status, others, access) = enter(self);
+        if (status is JoinStatus.WrongPassword or JoinStatus.InvalidInvite)
         {
-            passwordAttempts.RegisterFailure(address);
-            logger.LogWarning("Conexão {ConnectionId} recusada: senha da sala incorreta", self.Id);
-            await Clients.Caller.JoinFailed(JoinFailure.WrongPassword);
-            return;
+            logger.LogWarning("Conexão {ConnectionId} recusada: {Status}", self.Id, status);
+            await Clients.Caller.JoinFailed(
+                status == JoinStatus.WrongPassword ? JoinFailure.WrongPassword : JoinFailure.InvalidInvite);
         }
 
         if (status != JoinStatus.Joined)
-            return;
+            return status;
 
-        // O código e a senha da sala dão acesso a ela, então não vão para o log.
+        // Código, senha, chave e convites dão acesso à sala, então não vão para o log.
         logger.LogInformation(
             "Conexão {ConnectionId} entrou em uma sala com {OtherCount} pessoa(s)", self.Id, others.Count);
 
-        await Clients.Caller.Joined(self.Id, others, ice);
+        await Clients.Caller.Joined(self.Id, others, ice, access!);
         await Clients.Clients(Ids(others)).PeerJoined(self);
+        return status;
+    }
+
+    private bool CountJoin()
+    {
+        var joinCount = Context.Items.TryGetValue(JoinCountKey, out var count) ? (int)count! + 1 : 1;
+        Context.Items[JoinCountKey] = joinCount;
+        if (joinCount <= MaxJoinsPerConnection)
+            return true;
+
+        logger.LogWarning("Conexão {ConnectionId} encerrada: excesso de entradas em salas", Context.ConnectionId);
+        Context.Abort();
+        return false;
     }
 
     public Task Signal(string targetId, SignalMessage message)

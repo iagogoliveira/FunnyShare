@@ -34,6 +34,9 @@ public sealed class ServerTests : IAsyncLifetime
         Assert.Contains("frame-ancestors 'none'", response.Headers.GetValues("Content-Security-Policy").Single());
         Assert.Equal("DENY", response.Headers.GetValues("X-Frame-Options").Single());
         Assert.Equal("nosniff", response.Headers.GetValues("X-Content-Type-Options").Single());
+        // sem isto o navegador nem pergunta se pode abrir o microfone e a câmera
+        Assert.Equal("microphone=(self), camera=(self), geolocation=()",
+            response.Headers.GetValues("Permissions-Policy").Single());
         Assert.False(response.Headers.Contains("Server"));
     }
 

@@ -23,6 +23,13 @@ const videoBitrateFor = (viewers) =>
 // pouco perto do vídeo (até 6 Mbps por pessoa).
 const SCREEN_AUDIO_BITRATE = 256_000;
 
+// A câmera aparece quase sempre pequena, ao lado de uma tela: gasta bem menos upload.
+const CAMERA = {
+  video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } },
+  maxFramerate: 30,
+  bitrateFor: (viewers) => Math.round(Math.min(1_200_000, Math.max(400_000, 3_000_000 / Math.max(1, viewers)))),
+};
+
 // Pede só o som do que está sendo transmitido:
 // - janela: o som daquele aplicativo (Chrome 141+), não o do PC inteiro;
 // - tela inteira: o som do PC, mas sem as vozes da própria sala (restrictOwnAudio),
@@ -55,14 +62,41 @@ let hub = null; // conexão SignalR com o servidor
 let selfId = null;
 let selfName = "";
 let roomId = "";
-let roomPassword = ""; // fica só na memória, para voltar à sala se a conexão cair
-let localStream = null;
+let roomPassword = ""; // fica só na memória; vazia para quem entrou por convite
+let roomKey = ""; // recebida ao entrar, para voltar à sala se a conexão cair
+let inviteCode = ""; // convite que trouxe a pessoa até aqui
+let localStream = null; // minha tela
+let cameraStream = null; // minha câmera
 let micStream = null;
 let voiceOn = false;
-const peers = new Map(); // peerId -> { pc, name, polite, makingOffer, ignoreOffer, screenSenders, micSender, streams }
+const peers = new Map(); // peerId -> { pc, name, polite, makingOffer, ignoreOffer, lives, micSender, streams }
+
+// Cada pessoa pode ter duas lives ao mesmo tempo: a tela e a câmera. A da tela usa o id da
+// própria pessoa; a da câmera, o id com um sufixo.
+const LIVE_KINDS = ["screen", "camera"];
+const liveIdOf = (peerId, kind) => (kind === "camera" ? `${peerId}:camera` : peerId);
+const localStreamOf = (kind) => (kind === "camera" ? cameraStream : localStream);
+const kindOf = (info) => (info.kind === "camera" ? "camera" : "screen");
+const newLive = () => ({
+  on: false, // esta pessoa está transmitindo
+  viewers: [], // quem assiste à live dela
+  joined: false, // eu entrei na live dela (só por clique)
+  watching: false, // esta pessoa assiste à minha
+  senders: [], // o que envio da minha para ela
+  restarts: 0,
+  blankSince: 0,
+  unreachable: false, // desistiu de conectar sozinho; a pessoa pode tentar de novo
+  needsTap: false, // o navegador só toca o vídeo depois de um toque
+});
+function findLive(id) {
+  const [peerId, kind = "screen"] = id.split(":");
+  const state = peers.get(peerId);
+  return { peerId, kind, state, live: state?.lives[kind] };
+}
 
 // --- elementos ---
 const $ = (id) => document.getElementById(id);
+const tileOf = (id) => document.querySelector(`[data-tile="${id}"]`);
 const lobby = $("lobby");
 const stage = $("stage");
 const wall = $("wall");
@@ -96,17 +130,38 @@ const queryParams = new URLSearchParams(location.search);
 const urlRoom = hashParams.get("room") || queryParams.get("room");
 if (urlRoom) $("room-input").value = urlRoom;
 
-// O convite traz a senha no fragmento (#), que o navegador não envia ao servidor. Ela sai da
-// barra de endereço na hora, para não aparecer quando alguém transmitir a própria tela.
-const invitePassword = hashParams.get("senha");
-if (urlRoom && invitePassword) {
-  $("password-input").value = invitePassword;
+// O convite vem no fragmento (#), que o navegador não envia ao servidor. Ele sai da barra de
+// endereço na hora, para não aparecer quando alguém transmitir a própria tela, e fica guardado
+// só nesta aba, para um F5 não perder o convite.
+const INVITE_KEY = "funnyshare.invite";
+const linkInvite = hashParams.get("convite");
+if (linkInvite) {
+  saveInvite(linkInvite);
+  history.replaceState(null, "", location.pathname);
+}
+const oldLinkPassword = hashParams.get("senha"); // links antigos, com a senha
+if (urlRoom && oldLinkPassword) {
+  saveInvite("");
+  $("password-input").value = oldLinkPassword;
   history.replaceState(null, "", `${location.pathname}#room=${encodeURIComponent(urlRoom)}`);
+  setInviteMode(true);
+} else if (!urlRoom && savedInvite()) {
+  inviteCode = savedInvite();
   setInviteMode(true);
 }
 $("name-input").focus();
 // Colar um convite com o site já aberto só troca o fragmento, sem recarregar a página.
 window.addEventListener("hashchange", () => location.reload());
+
+function savedInvite() {
+  try { return sessionStorage.getItem(INVITE_KEY) || ""; } catch { return ""; }
+}
+function saveInvite(code) {
+  try {
+    if (code) sessionStorage.setItem(INVITE_KEY, code);
+    else sessionStorage.removeItem(INVITE_KEY);
+  } catch {}
+}
 
 // Quem chega por convite só precisa dizer o nome.
 function setInviteMode(on) {
@@ -114,10 +169,13 @@ function setInviteMode(on) {
   $("other-room").hidden = !on;
   $("lobby-title").textContent = on ? "Você recebeu um convite" : "Entre em uma sala";
   $("lobby-sub").textContent = on
-    ? `Diga seu nome para entrar na sala "${urlRoom}".`
+    ? "Diga seu nome para entrar na sala."
     : "Assista e transmita telas ao vivo com o seu grupo.";
 }
 $("other-room").addEventListener("click", () => {
+  inviteCode = "";
+  saveInvite("");
+  showJoinError("");
   setInviteMode(false);
   $("room-input").value = $("password-input").value = "";
   $("room-input").focus();
@@ -141,7 +199,8 @@ $("dice-btn").addEventListener("click", () => {
 $("join-form").addEventListener("submit", (e) => {
   e.preventDefault();
   showJoinError("");
-  const missing = Object.keys(REQUIRED_FIELDS).filter((field) => {
+  const fields = inviteCode ? ["name"] : Object.keys(REQUIRED_FIELDS);
+  const missing = fields.filter((field) => {
     const empty = !$(`${field}-input`).value.trim();
     setFieldError(field, empty ? REQUIRED_FIELDS[field] : "");
     return empty;
@@ -184,6 +243,7 @@ $("show-password").addEventListener("click", (e) => {
 const JOIN_FAILURES = {
   "missing-password": REQUIRED_FIELDS.password,
   "wrong-password": "Senha incorreta para esta sala.",
+  "invalid-invite": "Este convite não vale mais ou a sala está vazia. Peça um novo link.",
   "too-many-attempts": "Muitas senhas erradas. Espere um minuto e tente de novo.",
 };
 
@@ -194,12 +254,40 @@ function showJoinError(text) {
 
 $("leave-btn").addEventListener("click", () => location.reload());
 
-$("copy-btn").addEventListener("click", () => {
-  const url = `${location.origin}${location.pathname}#room=${encodeURIComponent(roomId)}&senha=${encodeURIComponent(roomPassword)}`;
-  navigator.clipboard.writeText(url).then(
-    () => toast("Link copiado. Quem abrir entra sem digitar a senha."),
-    () => toast("Não consegui copiar. Envie o código e a senha da sala.")
-  );
+// --- convites ---
+// O link leva um código criado pelo servidor, nunca a senha da sala.
+async function createInviteLink(cancelOthers) {
+  const code = await hub.invoke("CreateInvite", cancelOthers);
+  if (!code) throw new Error("sem convite");
+  return `${location.origin}${location.pathname}#convite=${code}`;
+}
+
+async function copyInvite(cancelOthers) {
+  const link = createInviteLink(cancelOthers);
+  try {
+    await copyWhenReady(link);
+    toast(cancelOthers
+      ? "Novo convite copiado. Os links anteriores não valem mais."
+      : "Convite copiado. O link vale por 24 horas.");
+  } catch {
+    const created = await link.then(() => true, () => false);
+    toast(created
+      ? "Não consegui copiar o convite. Permita o acesso à área de transferência e tente de novo."
+      : "Não consegui criar o convite. Confira a conexão e tente de novo.");
+  }
+}
+
+// O Safari só deixa copiar durante o clique, então recebe a promessa do texto.
+function copyWhenReady(text) {
+  if (!window.ClipboardItem) return text.then((value) => navigator.clipboard.writeText(value));
+  const blob = text.then((value) => new Blob([value], { type: "text/plain" }));
+  return navigator.clipboard.write([new ClipboardItem({ "text/plain": blob })]);
+}
+
+$("copy-btn").addEventListener("click", () => copyInvite(false));
+$("new-invite").addEventListener("click", () => {
+  setSettingsOpen(false);
+  copyInvite(true);
 });
 
 shareBtn.addEventListener("click", () => {
@@ -289,7 +377,7 @@ function updateWall() {
   const showing = tiles.filter((t) => t.classList.contains("showing"));
   const lives = tiles.filter((t) => t.matches(".showing, .available"));
   const open = (id) => showing.find((t) => t.dataset.tile === id);
-  const main = open(focusedId) || open(mainId) || showing.find((t) => t.dataset.tile !== selfId) || showing[0];
+  const main = open(focusedId) || open(mainId) || showing.find((t) => !t.classList.contains("self")) || showing[0];
   mainId = main?.dataset.tile ?? null;
 
   for (const tile of tiles) {
@@ -385,6 +473,11 @@ async function refreshDevices() {
       o.textContent = d.label || `Microfone ${i + 1}`;
       micSelect.appendChild(o);
     });
+    const cams = devices.filter((d) => d.kind === "videoinput");
+    camSelect.replaceChildren(...cams.map((d, i) => new Option(d.label || `Câmera ${i + 1}`, d.deviceId)));
+    if (selectedCamId) camSelect.value = selectedCamId;
+    $("cam-row").hidden = !cams.length;
+
     if (selectedMicId) micSelect.value = selectedMicId;
     else selectedMicId = micSelect.value || null;
 
@@ -490,8 +583,10 @@ async function connect() {
     else pending.push(() => handler(...args));
   };
 
-  connection.on("Joined", (id, others, iceServers) => {
+  connection.on("Joined", (id, others, iceServers, access) => {
     if (iceServers?.length) ICE.iceServers = iceServers; // inclui TURN, quando configurado
+    roomId = access.roomId;
+    roomKey = access.key;
     onJoined(id, others);
     pending.splice(0).forEach((run) => run());
   });
@@ -515,7 +610,7 @@ async function connect() {
   connection.onreconnected(async () => {
     resetRoomForRejoin();
     try {
-      await connection.send("Join", roomId, selfName, roomPassword);
+      await enterRoom(connection);
     } catch {
       toast("Não consegui voltar para a sala. Recarregue a página.");
     }
@@ -529,22 +624,31 @@ async function connect() {
 
   try {
     await connection.start();
-    await connection.send("Join", roomId, selfName, roomPassword);
+    await enterRoom(connection);
   } catch {
     hub = null;
     toast("Não consegui conectar. Tente de novo.");
   }
 }
 
+function enterRoom(connection) {
+  if (roomKey) return connection.send("Rejoin", roomId, selfName, roomPassword, roomKey);
+  if (inviteCode) return connection.send("JoinByInvite", inviteCode, selfName);
+  return connection.send("Join", roomId, selfName, roomPassword);
+}
+
 let rejoining = false;
 
 function onJoinFailed(reason) {
+  // quem entrou por convite não conhece a senha: o aviso não pode falar dela
+  if (reason === "wrong-password" && !roomPassword) reason = "invalid-invite";
   const text = JOIN_FAILURES[reason] || "Não consegui entrar na sala.";
   if (rejoining) {
     setStatus("Você saiu da sala. Recarregue a página.");
     toast(text);
     return;
   }
+  if (inviteCode) return showJoinError(text);
   setInviteMode(false); // mostra os campos, para dar para corrigir
   if (reason.endsWith("-password")) setFieldError("password", text);
   else showJoinError(text);
@@ -554,7 +658,7 @@ function onJoinFailed(reason) {
 function resetRoomForRejoin() {
   rejoining = true;
   [...peers.keys()].forEach(removePeer);
-  document.querySelector(`[data-tile="${selfId}"]`)?.remove();
+  LIVE_KINDS.forEach((kind) => tileOf(liveIdOf(selfId, kind))?.remove());
   document.querySelector(`[data-person="${selfId}"]`)?.remove();
   selfId = null;
   updateWall();
@@ -573,23 +677,20 @@ function onJoined(id, others) {
   }
   addTile(selfId, selfName, true);
   // restaura o que eu já estava transmitindo antes da queda
-  if (localStream) {
-    attachStream(selfId, localStream, true);
-    setSelfLive(true);
-  }
+  LIVE_KINDS.forEach((kind) => showSelfLive(kind));
   if (voiceOn) updateSelfVoice();
   others.forEach((p) => {
     ensurePeer(p.id, p.name, { waitForOffer: true });
     addTile(p.id, p.name, false);
   });
-  if (localStream) announceLive();
+  announceLives();
   updateCount();
 }
 
 function onPeerJoined(peer) {
   ensurePeer(peer.id, peer.name);
   addTile(peer.id, peer.name, false);
-  if (localStream) announceLive();
+  announceLives();
   updateCount();
   toast(`${peer.name} entrou na sala.`);
   appendSystem(`${peer.name} entrou na sala`);
@@ -599,7 +700,7 @@ function onPeerLeft(peerId) {
   const gone = peers.get(peerId);
   if (gone) appendSystem(`${gone.name} saiu da sala`);
   removePeer(peerId);
-  if (localStream) announceLive();
+  announceLives();
   updateCount();
 }
 
@@ -616,7 +717,7 @@ function signal(target, message) {
 // Quem chega na sala só envia tela e voz depois da primeira oferta de quem já
 // estava lá. Se os dois oferecessem juntos, o Chrome pode estragar a conexão ao
 // descartar uma das ofertas, e a tela de um não chega para o outro.
-function ensurePeer(peerId, name, { waitForOffer = false, watch = {} } = {}) {
+function ensurePeer(peerId, name, { waitForOffer = false, lives, cameraStreams } = {}) {
   if (peers.has(peerId)) return peers.get(peerId);
 
   const pc = new RTCPeerConnection(ICE);
@@ -627,21 +728,13 @@ function ensurePeer(peerId, name, { waitForOffer = false, watch = {} } = {}) {
     makingOffer: false,
     ignoreOffer: false,
     applyingAnswer: false,
-    screenSenders: [],
+    lives: lives || { screen: newLive(), camera: newLive() },
+    cameraStreams: cameraStreams || new Set(), // ids dos streams que são da câmera dela
     micSender: null,
     streams: new Map(), // streamId -> MediaStream (recebidos)
     waitingForOffer: waitForOffer,
     failedOffers: 0,
-    restarts: 0,
-    blankSince: 0,
-    unreachable: false, // desistiu de conectar sozinho; a pessoa pode tentar de novo
-    needsTap: false, // o navegador só toca o vídeo depois de um toque
     localTypes: new Set(), // tipos de rota encontrados, para diagnóstico
-    watching: false, // esta pessoa assiste à minha live
-    live: false, // esta pessoa está transmitindo
-    viewers: [], // quem assiste à live dela
-    joined: false, // eu entrei na live dela (só por clique)
-    ...watch,
   };
   peers.set(peerId, state);
 
@@ -667,17 +760,20 @@ function ensurePeer(peerId, name, { waitForOffer = false, watch = {} } = {}) {
   };
 
   pc.onconnectionstatechange = () => {
-    state.blankSince = 0; // cada etapa da conexão tem o próprio prazo
+    for (const live of Object.values(state.lives)) live.blankSince = 0; // cada etapa da conexão tem o próprio prazo
     updateTileMedia(peerId);
   };
 
   if (waitForOffer) return state;
 
+  // Abre todos os canais já na primeira oferta: som e imagem da tela, câmera e voz. Se cada
+  // lado criasse os seus depois, duas ofertas simultâneas poderiam numerar as extensões de
+  // forma diferente, e o Chrome recusaria as próximas ("BUNDLE group contains a collision").
+  ["audio", "audio", "video", "video"].forEach((kind) => pc.addTransceiver(kind, { direction: "recvonly" }));
+
   // se eu já estou transmitindo / no áudio, envia para o novo par
-  addScreenTracksToPeer(state);
+  LIVE_KINDS.forEach((kind) => addLiveTracksToPeer(state, kind));
   addMicTrackToPeer(state);
-  // sem nada para enviar, oferece mesmo assim, para quem chegou poder responder
-  if (!state.screenSenders.length && !state.micSender) makeOffer(peerId, state);
 
   return state;
 }
@@ -707,29 +803,58 @@ function renegotiateIfPending(peerId, state) {
   if (pc.signalingState !== "stable" || state.makingOffer || pc.connectionState === "closed") return;
   if (state.waitingForOffer || state.failedOffers >= 3) return; // não insiste sem fim
   const pending = pc.getTransceivers().some((t) =>
-    !t.stopped && t.sender.track &&
+    !t.stopped && isSending(t) &&
     (!t.currentDirection || t.currentDirection === "recvonly" || t.currentDirection === "inactive"));
   if (pending) makeOffer(peerId, state);
 }
 
 // --- envio de faixas (rastreadas por origem) ---
+// Reaproveita um canal parado em vez de criar outro: com addTrack e removeTrack, cada
+// entrada e saída de uma live deixaria um canal morto na conexão.
+const isSending = (t) => t.direction === "sendrecv" || t.direction === "sendonly";
+const senderKinds = new WeakMap(); // sender -> "audio" ou "video"; sender.track demora a mudar
+
+function sendTrack(pc, track, stream) {
+  const idle = pc.getTransceivers().find((t) =>
+    t.receiver.track.kind === track.kind && !isSending(t) && t.direction !== "stopped" && t.sender.setStreams);
+  const sender = idle ? idle.sender : pc.addTrack(track, stream);
+  if (idle) {
+    sender.setStreams(stream);
+    sender.replaceTrack(track).catch((err) => console.error("envio", err));
+    idle.direction = idle.direction === "recvonly" ? "sendrecv" : "sendonly";
+  }
+  senderKinds.set(sender, track.kind);
+  return sender;
+}
+
+function stopSender(pc, sender) {
+  const used = pc.getTransceivers().find((t) => t.sender === sender);
+  if (!used || used.direction === "stopped") return;
+  used.direction = used.direction === "sendrecv" ? "recvonly" : "inactive";
+  sender.replaceTrack(null).catch(() => {});
+}
+
 // Enquanto espera a primeira oferta, não envia nada: as faixas entram depois dela.
-function addScreenTracksToPeer(state) {
-  if (!localStream || state.waitingForOffer || !state.watching || state.screenSenders.length) return;
-  localStream.getTracks().forEach((t) => {
-    const track = t.kind === "video" && screenSource ? screenSource.track : t;
-    const sender = state.pc.addTrack(track, localStream);
-    state.screenSenders.push(sender);
+function addLiveTracksToPeer(state, kind) {
+  const stream = localStreamOf(kind);
+  const live = state.lives[kind];
+  if (!stream || state.waitingForOffer || !live.watching || live.senders.length) return;
+  stream.getTracks().forEach((t) => {
+    const track = kind === "screen" && t.kind === "video" && screenSource ? screenSource.track : t;
+    live.senders.push(sendTrack(state.pc, track, stream));
   });
   rebalanceUpload();
 }
 
 // Quando alguém entra ou sai, redistribui o upload entre todos os espectadores.
 function rebalanceUpload() {
-  for (const state of peers.values()) state.screenSenders.forEach(applyEncoding);
+  for (const state of peers.values()) applyEncodings(state);
+}
+function applyEncodings(state) {
+  LIVE_KINDS.forEach((kind) => state.lives[kind].senders.forEach((sender) => applyEncoding(sender, kind)));
 }
 
-const viewerCount = () => [...peers.values()].filter((p) => p.watching).length;
+const viewerCount = (kind = "screen") => [...peers.values()].filter((p) => p.lives[kind].watching).length;
 
 // O Chrome começa supondo 0,3 Mbps de banda e só aumenta enquanto envia dados. Com a
 // imagem quase parada ele quase não envia e fica preso em ~480x256, mesmo com internet
@@ -774,13 +899,17 @@ function withStereo(sdp) {
 }
 
 // Ajusta o encoder das faixas da transmissão.
-async function applyEncoding(sender) {
+async function applyEncoding(sender, liveKind = "screen") {
   const kind = sender && sender.track && sender.track.kind;
   if (!kind) return;
   try {
     const params = sender.getParameters();
     if (!params.encodings || !params.encodings.length) params.encodings = [{}];
-    if (kind === "video") {
+    if (liveKind === "camera") {
+      params.encodings[0].maxFramerate = CAMERA.maxFramerate;
+      params.encodings[0].maxBitrate = CAMERA.bitrateFor(viewerCount("camera"));
+      params.encodings[0].scaleResolutionDownBy = 1; // o canal pode ter sido da tela antes
+    } else if (kind === "video") {
       params.encodings[0].maxFramerate = VIDEO.maxFramerate;
       params.encodings[0].maxBitrate = videoBitrateFor(viewerCount());
       // Uma cópia é codificada por espectador. Em jogos com 3 ou mais pessoas vendo,
@@ -798,22 +927,20 @@ async function applyEncoding(sender) {
   }
 }
 
-function removeScreenTracksFromPeer(state) {
-  state.screenSenders.forEach((s) => {
-    try { state.pc.removeTrack(s); } catch {}
-  });
-  state.screenSenders = [];
+function removeLiveTracksFromPeer(state, kind) {
+  state.lives[kind].senders.forEach((s) => stopSender(state.pc, s));
+  state.lives[kind].senders = [];
 }
 
 function addMicTrackToPeer(state) {
   if (!micStream || state.waitingForOffer) return;
   const t = micStream.getAudioTracks()[0];
-  if (t) state.micSender = state.pc.addTrack(t, micStream);
+  if (t) state.micSender = sendTrack(state.pc, t, micStream);
 }
 
 function removeMicTrackFromPeer(state) {
   if (state.micSender) {
-    try { state.pc.removeTrack(state.micSender); } catch {}
+    stopSender(state.pc, state.micSender);
     state.micSender = null;
   }
 }
@@ -824,9 +951,11 @@ function recreatePeer(peerId, waitForOffer) {
   if (!old) return;
   old.pc.close();
   peers.delete(peerId);
-  const { watching, live, viewers, joined } = old;
-  const state = ensurePeer(peerId, old.name, { waitForOffer, watch: { watching, live, viewers, joined } });
-  state.restarts = old.restarts + 1;
+  const { lives, cameraStreams } = old;
+  for (const live of Object.values(lives)) {
+    Object.assign(live, { senders: [], blankSince: 0, unreachable: false, needsTap: false });
+  }
+  ensurePeer(peerId, old.name, { waitForOffer, lives, cameraStreams });
   updateTileMedia(peerId);
 }
 
@@ -836,49 +965,87 @@ function recreatePeer(peerId, waitForOffer) {
 const BLANK_LIMIT = { connected: { wait: 4000, restarts: 3 }, failed: { wait: 0, restarts: 1 } };
 const CONNECTING_LIMIT = { wait: 15000, restarts: 1 };
 
+// Os canais são reaproveitados e a contagem de quadros continua de uma live para a outra.
+// Guarda quantos havia com o canal parado, para só valer como imagem o que chegar depois.
+const oldFrames = new WeakMap(); // faixa recebida -> quadros já contados
+async function framesDecoded(receiver) {
+  const report = await receiver.getStats();
+  return [...report.values()].find((s) => s.type === "inbound-rtp")?.framesDecoded || 0;
+}
+async function countOldFrames(state) {
+  const watching = (track) => LIVE_KINDS.some((kind) =>
+    state.lives[kind].joined && receiverOf(state, kind)?.track === track);
+  for (const receiver of state.pc.getReceivers()) {
+    if (receiver.track.kind !== "video" || watching(receiver.track)) continue;
+    const frames = await framesDecoded(receiver);
+    if (!watching(receiver.track)) oldFrames.set(receiver.track, frames);
+  }
+}
+
 setInterval(async () => {
   for (const [peerId, state] of [...peers]) {
-    const receiver = state.pc.getReceivers().find((r) => r.track.kind === "video" && isScreenLive(state, r.track));
-    if (!state.joined || state.needsTap || (!receiver && !state.live)) { state.blankSince = 0; continue; }
-    const network = state.pc.connectionState;
-    if (receiver && network !== "failed") {
-      const report = await receiver.getStats();
-      const decoded = [...report.values()].find((s) => s.type === "inbound-rtp")?.framesDecoded || 0;
-      if (peers.get(peerId) !== state) continue;
-      if (decoded > 0) {
-        state.blankSince = 0;
-        state.restarts = 0;
-        if (state.unreachable) { state.unreachable = false; updateTileMedia(peerId); }
-        continue;
+    await countOldFrames(state);
+    for (const kind of LIVE_KINDS) {
+      if (await needsRestart(peerId, state, kind)) {
+        console.warn("sem imagem, refazendo a conexão com", peerId);
+        restartPeer(peerId);
+        break;
       }
     }
-    state.blankSince ||= Date.now();
-    const limit = BLANK_LIMIT[network] || CONNECTING_LIMIT;
-    if (state.unreachable || Date.now() - state.blankSince < limit.wait) continue;
-    if (state.restarts >= limit.restarts) {
-      state.unreachable = true;
-      updateTileMedia(peerId);
-      continue;
-    }
-    console.warn("sem imagem, refazendo a conexão com", peerId);
-    restartPeer(peerId);
   }
 }, 1000);
+
+async function needsRestart(peerId, state, kind) {
+  const live = state.lives[kind];
+  const receiver = receiverOf(state, kind);
+  if (!live.joined || live.needsTap || (!receiver && !live.on)) {
+    live.blankSince = 0;
+    return false;
+  }
+  const network = state.pc.connectionState;
+  if (receiver && network !== "failed") {
+    const decoded = await framesDecoded(receiver);
+    if (peers.get(peerId) !== state) return false;
+    if (decoded > (oldFrames.get(receiver.track) || 0)) {
+      live.blankSince = live.restarts = 0;
+      if (live.unreachable) { live.unreachable = false; updateTileMedia(peerId); }
+      return false;
+    }
+  }
+  live.blankSince ||= Date.now();
+  const limit = BLANK_LIMIT[network] || CONNECTING_LIMIT;
+  if (live.unreachable || Date.now() - live.blankSince < limit.wait) return false;
+  if (live.restarts >= limit.restarts) {
+    live.unreachable = true;
+    updateTileMedia(peerId);
+    return false;
+  }
+  live.restarts += 1;
+  return true;
+}
 
 function restartPeer(peerId) {
   recreatePeer(peerId, true);
   signal(peerId, { type: "restart" });
 }
 
-function retryLive(peerId) {
-  const state = peers.get(peerId);
-  if (!state) return;
+function retryLive(id) {
+  const { peerId, live } = findLive(id);
+  if (!live) return;
+  live.restarts = 0;
   restartPeer(peerId);
-  peers.get(peerId).restarts = 0;
 }
 
-const isScreenLive = (state, track) =>
-  track.readyState === "live" && [...state.streams.values()].some((s) => s.getTracks().includes(track));
+// O stream de vídeo que chega de cada live. Quem transmite avisa qual é o da câmera.
+const isLiveTrack = (t) => t.readyState === "live";
+function streamOf(state, kind) {
+  return [...state.streams.values()].findLast((s) =>
+    s.getVideoTracks().some(isLiveTrack) && state.cameraStreams.has(s.id) === (kind === "camera"));
+}
+function receiverOf(state, kind) {
+  const track = streamOf(state, kind)?.getVideoTracks().find(isLiveTrack);
+  return track && state.pc.getReceivers().find((r) => r.track === track);
+}
 
 async function onNegotiation(msg) {
   if (msg.type === "restart") return recreatePeer(msg.from, false);
@@ -911,12 +1078,12 @@ async function onNegotiation(msg) {
         signal(msg.from, { type: "answer", description: pc.localDescription });
         if (state.waitingForOffer) {
           state.waitingForOffer = false;
-          addScreenTracksToPeer(state);
+          LIVE_KINDS.forEach((kind) => addLiveTracksToPeer(state, kind));
           addMicTrackToPeer(state);
         }
       }
       // limites de envio só valem depois de negociados; reaplica a cada troca
-      state.screenSenders.forEach(applyEncoding);
+      applyEncodings(state);
       setTimeout(() => renegotiateIfPending(msg.from, state), 0);
     } else if (msg.type === "ice-candidate") {
       try {
@@ -933,14 +1100,15 @@ async function onNegotiation(msg) {
 function removePeer(peerId) {
   const state = peers.get(peerId);
   if (state) {
-    if (state.joined) resumeLives.set(state.name, { until: Date.now() + RESUME_MS, id: peerId });
+    for (const kind of LIVE_KINDS) {
+      if (!state.lives[kind].joined) continue;
+      resumeLives.set(`${kind}:${state.name}`, { until: Date.now() + RESUME_MS, id: liveIdOf(peerId, kind) });
+    }
     state.pc.close();
     peers.delete(peerId);
     rebalanceUpload();
   }
-  const tile = document.querySelector(`[data-tile="${peerId}"]`);
-  closeViewersOf(tile);
-  if (tile) tile.remove();
+  LIVE_KINDS.forEach((kind) => removeTile(liveIdOf(peerId, kind)));
   const row = document.querySelector(`[data-person="${peerId}"]`);
   if (row) row.remove();
   updateWall();
@@ -950,56 +1118,70 @@ function removePeer(peerId) {
 // Ninguém entra em uma live sem clicar. A exceção é voltar para a que já estava assistindo
 // quando a conexão de um dos dois cai e retorna logo em seguida.
 const RESUME_MS = 60_000;
-const resumeLives = new Map(); // nome -> { até quando vale voltar sozinho, id antigo }
+const resumeLives = new Map(); // tipo e nome -> { até quando vale voltar sozinho, id antigo }
 
 // Quem transmite é a fonte da verdade: guarda quem está assistindo e conta para a sala.
-function announceLive(targets = [...peers.keys()]) {
-  const viewers = [...peers].filter(([, p]) => p.watching).map(([id, p]) => ({ id, name: p.name }));
-  const description = { on: !!localStream, viewers: localStream ? viewers : [] };
-  targets.forEach((id) => signal(id, { type: "live", description }));
-  renderViewers(selfId, description.viewers);
+function announceLive(kind) {
+  const stream = localStreamOf(kind);
+  const viewers = stream
+    ? [...peers].filter(([, p]) => p.lives[kind].watching).map(([id, p]) => ({ id, name: p.name }))
+    : [];
+  const description = { on: !!stream, viewers, kind, stream: stream?.id };
+  for (const id of peers.keys()) signal(id, { type: "live", description });
+  renderViewers(liveIdOf(selfId, kind), viewers);
+}
+function announceLives() {
+  LIVE_KINDS.filter(localStreamOf).forEach(announceLive);
 }
 
 function onLiveInfo(peerId, info) {
   const state = peers.get(peerId);
   if (!state || !info) return;
-  state.live = !!info.on;
-  state.viewers = Array.isArray(info.viewers) ? info.viewers : [];
-  if (!state.live) state.joined = state.needsTap = state.unreachable = false; // a próxima live pede outro clique
-  const resume = resumeLives.get(state.name);
-  if (state.live && resume) {
-    resumeLives.delete(state.name);
+  const kind = kindOf(info);
+  const live = state.lives[kind];
+  const id = liveIdOf(peerId, kind);
+  live.on = !!info.on;
+  live.viewers = Array.isArray(info.viewers) ? info.viewers : [];
+  // guarda também os ids antigos: a faixa anterior pode demorar um instante para sair
+  if (kind === "camera" && info.stream) state.cameraStreams.add(String(info.stream));
+  if (!live.on) live.joined = live.needsTap = live.unreachable = false; // a próxima live pede outro clique
+  const resume = resumeLives.get(`${kind}:${state.name}`);
+  if (live.on && resume) {
+    resumeLives.delete(`${kind}:${state.name}`);
     if (resume.until > Date.now()) {
-      if (focusedId === resume.id) focusedId = peerId; // volta para o lugar em que estava
-      setWatching(peerId, true);
+      if (focusedId === resume.id) focusedId = id; // volta para o lugar em que estava
+      setWatching(id, true);
     }
   }
-  renderViewers(peerId, state.viewers);
   updateTileMedia(peerId);
+  renderViewers(id, live.viewers);
 }
 
 // Alguém entrou ou saiu da minha live: começa ou para de enviar só para essa pessoa.
 function onWatchChange(peerId, info) {
   const state = peers.get(peerId);
-  if (!state || !info || state.watching === !!info.on) return;
-  state.watching = !!info.on;
-  if (!localStream) return;
-  if (state.watching) {
-    addScreenTracksToPeer(state);
+  if (!state || !info) return;
+  const kind = kindOf(info);
+  const live = state.lives[kind];
+  if (live.watching === !!info.on) return;
+  live.watching = !!info.on;
+  if (!localStreamOf(kind)) return;
+  if (live.watching) {
+    addLiveTracksToPeer(state, kind);
   } else {
-    removeScreenTracksFromPeer(state);
+    removeLiveTracksFromPeer(state, kind);
     rebalanceUpload();
   }
-  announceLive();
+  announceLive(kind);
 }
 
-function setWatching(peerId, on) {
-  const state = peers.get(peerId);
-  if (!state || !state.live || state.joined === on) return;
-  state.joined = on;
-  state.needsTap = state.unreachable = false;
-  state.blankSince = state.restarts = 0;
-  signal(peerId, { type: "watch", description: { on } });
+function setWatching(id, on) {
+  const { peerId, kind, live } = findLive(id);
+  if (!live?.on || live.joined === on) return;
+  live.joined = on;
+  live.needsTap = live.unreachable = false;
+  live.blankSince = live.restarts = 0;
+  signal(peerId, { type: "watch", description: { on, kind } });
   updateTileMedia(peerId);
 }
 
@@ -1062,7 +1244,7 @@ function createScreenSource(raw) {
     if (source.track === track) return;
     source.track = track;
     for (const state of peers.values()) {
-      const sender = state.screenSenders.find((s) => s.track && s.track.kind === "video");
+      const sender = state.lives.screen.senders.find((s) => senderKinds.get(s) === "video");
       if (sender) sender.replaceTrack(track).then(() => applyEncoding(sender)).catch(() => {});
     }
   };
@@ -1148,11 +1330,10 @@ async function startSharing() {
   screenSource = createScreenSource(vt);
 
   // adiciona faixas de tela a todas as conexões -> dispara renegociação
-  for (const state of peers.values()) addScreenTracksToPeer(state);
+  for (const state of peers.values()) addLiveTracksToPeer(state, "screen");
 
-  attachStream(selfId, localStream, true);
-  setSelfLive(true);
-  announceLive();
+  showSelfLive("screen");
+  announceLive("screen");
   shareBtn.classList.add("sharing");
   shareLabel.textContent = "Parar live";
 
@@ -1178,27 +1359,28 @@ function switchSource(vt, at) {
   localStream.addTrack(vt);
   if (at) localStream.addTrack(at);
 
-  for (const state of peers.values()) replaceScreenTracks(state, oldAudio, at);
-  attachStream(selfId, localStream, true);
+  for (const state of peers.values()) replaceScreenTracks(state, at);
+  showSelfLive("screen");
   updateMicButton();
 }
 
-function replaceScreenTracks(state, oldAudio, newAudio) {
-  if (!state.screenSenders.length) return; // esta pessoa não está assistindo
+function replaceScreenTracks(state, newAudio) {
+  const live = state.lives.screen;
+  if (!live.senders.length) return; // esta pessoa não está assistindo
   const failed = (err) => console.error("troca de tela", err);
-  const audioSender = oldAudio && state.screenSenders.find((s) => s.track === oldAudio);
-  const videoSender = state.screenSenders.find((s) => s !== audioSender);
+  const audioSender = live.senders.find((s) => senderKinds.get(s) === "audio");
+  const videoSender = live.senders.find((s) => s !== audioSender);
   videoSender?.replaceTrack(screenSource.track).then(() => applyEncoding(videoSender)).catch(failed);
 
   if (audioSender && newAudio) {
     audioSender.replaceTrack(newAudio).catch(failed);
   } else if (audioSender) {
     // a nova fonte não tem som: tira a faixa, senão o volume continuaria aparecendo
-    state.pc.removeTrack(audioSender);
-    state.screenSenders = state.screenSenders.filter((s) => s !== audioSender);
+    stopSender(state.pc, audioSender);
+    live.senders = live.senders.filter((s) => s !== audioSender);
   } else if (newAudio) {
-    const sender = state.pc.addTrack(newAudio, localStream);
-    state.screenSenders.push(sender);
+    const sender = sendTrack(state.pc, newAudio, localStream);
+    live.senders.push(sender);
     applyEncoding(sender);
   }
 }
@@ -1278,23 +1460,114 @@ function stopSharing() {
   screenSource = null;
   if (!localStream) return;
 
-  for (const state of peers.values()) {
-    removeScreenTracksFromPeer(state);
-    state.watching = false;
-  }
-
+  stopSending("screen");
   localStream.getTracks().forEach((t) => t.stop());
   localStream = null;
 
-  attachStream(selfId, null, true);
-  closeViewersOf(document.querySelector(`[data-tile="${selfId}"]`));
-  setSelfLive(false);
-  announceLive();
+  showSelfLive("screen");
+  announceLive("screen");
   shareBtn.classList.remove("sharing");
   shareLabel.textContent = "Compartilhar tela";
 
   switchBtn.hidden = true;
   updateMicButton();
+}
+
+function stopSending(kind) {
+  for (const state of peers.values()) {
+    removeLiveTracksFromPeer(state, kind);
+    state.lives[kind].watching = false;
+  }
+  rebalanceUpload();
+}
+
+// --- câmera: outra live, que pode ficar no ar junto com a tela ---
+const cameraBtn = $("camera-btn");
+const camSelect = $("cam-select");
+let selectedCamId = null;
+
+cameraBtn.addEventListener("click", () => {
+  if (cameraStream) stopCamera();
+  else startCamera();
+});
+
+async function openCamera() {
+  const stream = await navigator.mediaDevices.getUserMedia({
+    video: { ...CAMERA.video, ...(selectedCamId && { deviceId: { ideal: selectedCamId } }) },
+  });
+  const track = stream.getVideoTracks()[0];
+  // câmera desconectada; o stop() da própria página não dispara este evento
+  track.addEventListener("ended", () => {
+    if (cameraStream?.getTracks().includes(track)) stopCamera();
+  });
+  selectedCamId = track.getSettings().deviceId || selectedCamId;
+  return stream;
+}
+
+const CAMERA_ERRORS = {
+  NotAllowedError: "O navegador bloqueou a câmera. Permita o acesso a ela e tente de novo.",
+  NotFoundError: "Nenhuma câmera encontrada neste aparelho.",
+};
+const cameraError = (err) =>
+  toast(CAMERA_ERRORS[err?.name] || "Não consegui abrir a câmera. Veja se outro programa está usando ela.");
+
+async function startCamera() {
+  if (cameraBtn.disabled) return;
+  cameraBtn.disabled = true;
+  try {
+    cameraStream = await openCamera();
+  } catch (err) {
+    return cameraError(err);
+  } finally {
+    cameraBtn.disabled = false;
+  }
+  showSelfLive("camera");
+  announceLive("camera");
+  updateCameraButton();
+  refreshDevices(); // agora com permissão, os nomes das câmeras aparecem
+}
+
+function stopCamera() {
+  if (!cameraStream) return;
+  stopSending("camera");
+  cameraStream.getTracks().forEach((t) => t.stop());
+  cameraStream = null;
+  showSelfLive("camera");
+  announceLive("camera");
+  updateCameraButton();
+}
+
+// Troca de câmera sem encerrar a live. A atual fecha antes, porque muitos celulares só
+// abrem uma por vez.
+camSelect.addEventListener("change", async () => {
+  selectedCamId = camSelect.value;
+  if (!cameraStream || cameraBtn.disabled) return;
+  const current = cameraStream;
+  const old = current.getVideoTracks()[0];
+  cameraBtn.disabled = camSelect.disabled = true;
+  old.stop();
+  try {
+    const track = (await openCamera()).getVideoTracks()[0];
+    current.removeTrack(old);
+    current.addTrack(track);
+    for (const state of peers.values()) {
+      state.lives.camera.senders.forEach((s) => s.replaceTrack(track).catch((err) => console.error("câmera", err)));
+    }
+    showSelfLive("camera");
+  } catch (err) {
+    stopCamera();
+    cameraError(err);
+  } finally {
+    cameraBtn.disabled = camSelect.disabled = false;
+  }
+});
+
+function updateCameraButton() {
+  const on = !!cameraStream;
+  cameraBtn.classList.toggle("on", on);
+  cameraBtn.classList.toggle("off", !on);
+  cameraBtn.setAttribute("aria-pressed", String(on));
+  $("camera-label").textContent = on ? "Desligar câmera" : "Ligar câmera";
 }
 
 // --- interface / mural ---
@@ -1309,8 +1582,8 @@ function enterStage() {
 
   refreshDevices();
   $("idle-text").textContent = canShare
-    ? "Compartilhe sua tela para começar."
-    : "Quando alguém transmitir, a live aparece aqui.";
+    ? "Compartilhe sua tela ou ligue a câmera para começar."
+    : "Ligue a câmera ou espere alguém transmitir.";
 
   showPanel(savedPanel(), { remember: false });
 }
@@ -1375,11 +1648,22 @@ function initials(name) {
   return name.trim().slice(0, 2).toUpperCase() || "??";
 }
 
-function addTile(id, name, isSelf) {
-  if (document.querySelector(`[data-tile="${id}"]`)) return;
+function removeTile(id) {
+  const tile = tileOf(id);
+  if (!tile) return;
+  closeViewersOf(tile);
+  tile.remove();
+  updateWall();
+}
+
+// O cartão da tela existe enquanto a pessoa está na sala; o da câmera, só com ela ligada.
+function addTile(peerId, name, isSelf, kind = "screen") {
+  const id = liveIdOf(peerId, kind);
+  if (tileOf(id)) return;
+  const isCamera = kind === "camera";
 
   const tile = document.createElement("div");
-  tile.className = "tile";
+  tile.className = `tile${isSelf ? " self" : ""}${isCamera ? " camera" : ""}`;
   tile.dataset.tile = id;
   tile.innerHTML = `
     <div class="tile-empty">
@@ -1387,8 +1671,8 @@ function addTile(id, name, isSelf) {
       <div class="empty-text"></div>
       ${isSelf ? "" : '<button class="tile-action" hidden></button>'}
     </div>
-    <video autoplay playsinline ${isSelf ? "muted" : ""} hidden></video>
-    ${isSelf ? "" : '<audio class="voice-sink" autoplay hidden></audio>'}
+    <video autoplay playsinline ${isSelf || isCamera ? "muted" : ""} hidden></video>
+    ${isSelf || isCamera ? "" : '<audio class="voice-sink" autoplay hidden></audio>'}
     <div class="tile-top">
       <div class="viewers" tabindex="0" aria-label="Quem está assistindo">
         <span class="viewers-count">👁 0</span>
@@ -1398,6 +1682,7 @@ function addTile(id, name, isSelf) {
     <div class="tile-label">
       <span class="voice-mark" title="Microfone ligado">${ICONS.mic}</span>
       <span class="tile-name">${escapeHtml(name)}</span>
+      ${isCamera ? '<span class="you">· câmera</span>' : ""}
       ${isSelf ? '<span class="you">· você</span>' : ""}
     </div>
     <button class="back-to-room" title="Voltar para a sala (Esc)">← Voltar para a sala</button>
@@ -1420,7 +1705,9 @@ function addTile(id, name, isSelf) {
       </div>
     </div>
   `;
-  wall.appendChild(tile);
+  // a câmera fica logo depois da tela da mesma pessoa
+  if (isCamera && tileOf(peerId)) tileOf(peerId).after(tile);
+  else wall.appendChild(tile);
   wirePlayerBar(tile);
   tile.querySelector(".tab-btn").addEventListener("click", (e) => {
     e.stopPropagation();
@@ -1465,10 +1752,10 @@ function addTile(id, name, isSelf) {
     });
     // o primeiro quadro tira o aviso de "conectando"
     const video = tile.querySelector("video");
-    ["loadeddata", "playing", "emptied"].forEach((name) => video.addEventListener(name, () => updateTileMedia(id)));
+    ["loadeddata", "playing", "emptied"].forEach((name) => video.addEventListener(name, () => updateTileMedia(peerId)));
   }
 
-  renderParticipant(id, name, isSelf);
+  if (!isCamera) renderParticipant(id, name, isSelf);
   applyOutputDevice(tile);
   updateWall();
 }
@@ -1477,6 +1764,7 @@ function addTile(id, name, isSelf) {
 const svg = (path) =>
   `<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="${path}"/></svg>`;
 const ICONS = {
+  camera: svg("M17 10.5V7a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3.5l4 4v-11l-4 4z"),
   mic: svg("M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"),
   volume: svg("M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"),
   muted: svg("M16.5 12A4.5 4.5 0 0 0 14 8v2.2l2.45 2.45c.03-.2.05-.41.05-.65zM19 12c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.8 8.8 0 0 0 21 12a9 9 0 0 0-7-8.77v2.06A7 7 0 0 1 19 12zM4.27 3 3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a9 9 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4 9.91 6.09 12 8.18V4z"),
@@ -1547,7 +1835,7 @@ function toggleStats(tile, id, isSelf) {
       statsTimers.delete(tile);
       return;
     }
-    box.textContent = isSelf ? await senderStats() : await receiverStats(id);
+    box.textContent = isSelf ? await senderStats(findLive(id).kind) : await receiverStats(id);
   };
   update();
   statsTimers.set(tile, setInterval(update, 1000));
@@ -1574,11 +1862,13 @@ async function connectionInfo(report) {
   };
 }
 
-async function receiverStats(peerId) {
-  const state = peers.get(peerId);
+async function receiverStats(id) {
+  const { state, kind } = findLive(id);
   if (!state) return "Sem conexão com esta pessoa.";
+  const receiver = receiverOf(state, kind);
+  if (!receiver) return "Aguardando vídeo…";
   const report = await state.pc.getStats();
-  const v = [...report.values()].find((s) => s.type === "inbound-rtp" && s.kind === "video" && s.bytesReceived > 0);
+  const v = [...(await receiver.getStats()).values()].find((s) => s.type === "inbound-rtp" && s.kind === "video" && s.bytesReceived > 0);
   if (!v) return "Aguardando vídeo…";
   const codec = report.get(v.codecId)?.mimeType?.replace("video/", "") || "—";
   const lossPct = v.packetsReceived ? ((100 * v.packetsLost) / (v.packetsReceived + v.packetsLost)).toFixed(1) : "0";
@@ -1586,7 +1876,7 @@ async function receiverStats(peerId) {
   return [
     `Resolução   ${v.frameWidth || "—"}x${v.frameHeight || "—"}`,
     `Quadros     ${Math.round(v.framesPerSecond || 0)} fps`,
-    `Recebendo   ${rate(peerId + ":in", v.bytesReceived, v.timestamp)}`,
+    `Recebendo   ${rate(id + ":in", v.bytesReceived, v.timestamp)}`,
     `Codec       ${codec}`,
     `Perda       ${lossPct}% dos pacotes`,
     `Travadas    ${v.freezeCount ?? 0}`,
@@ -1595,18 +1885,20 @@ async function receiverStats(peerId) {
   ].join("\n");
 }
 
-async function senderStats() {
-  if (!localStream) return "Você não está transmitindo.";
+async function senderStats(kind) {
+  if (!localStreamOf(kind)) return "Você não está transmitindo.";
   const lines = [];
   for (const [peerId, state] of peers) {
+    const sender = state.lives[kind].senders.find((s) => senderKinds.get(s) === "video");
+    if (!sender) continue;
     const report = await state.pc.getStats();
-    const v = [...report.values()].find((s) => s.type === "outbound-rtp" && s.kind === "video");
+    const v = [...(await sender.getStats()).values()].find((s) => s.type === "outbound-rtp");
     if (!v) continue;
     const codec = report.get(v.codecId)?.mimeType?.replace("video/", "") || "—";
     const { route, estimate } = await connectionInfo(report);
     lines.push(
       `Para ${state.name}`,
-      `  ${v.frameWidth || "—"}x${v.frameHeight || "—"} · ${Math.round(v.framesPerSecond || 0)} fps · ${rate(peerId + ":out", v.bytesSent, v.timestamp)}`,
+      `  ${v.frameWidth || "—"}x${v.frameHeight || "—"} · ${Math.round(v.framesPerSecond || 0)} fps · ${rate(liveIdOf(peerId, kind) + ":out", v.bytesSent, v.timestamp)}`,
       `  ${codec}${v.powerEfficientEncoder ? " (placa de vídeo)" : ""} · ${route}`,
       `  Banda estimada: ${estimate}`,
       `  Limitado por: ${LIMIT_REASON[v.qualityLimitationReason] || v.qualityLimitationReason || "—"}`,
@@ -1689,6 +1981,7 @@ function renderParticipant(id, name, isSelf) {
       <div class="person-name">${escapeHtml(name)}${isSelf ? ' <span class="you">· você</span>' : ""}</div>
     </div>
     ${isSelf ? "" : `
+    <button class="person-cam" hidden>${ICONS.camera}</button>
     <button class="person-live" hidden></button>
     <div class="ctl ctl-voice" hidden>
       <button class="mute-btn mute-voice" aria-label="Silenciar a voz de ${escapeHtml(name)}">${ICONS.volume}</button>
@@ -1729,8 +2022,9 @@ function wireParticipant(row, id) {
     setVoiceIcon(audio.muted);
   });
 
-  row.querySelector(".person-live").addEventListener("click", () =>
-    peers.get(id)?.joined ? setWatching(id, false) : openLive(id));
+  const toggleLive = (liveId) => (findLive(liveId).live?.joined ? setWatching(liveId, false) : openLive(liveId));
+  row.querySelector(".person-live").addEventListener("click", () => toggleLive(id));
+  row.querySelector(".person-cam").addEventListener("click", () => toggleLive(liveIdOf(id, "camera")));
 }
 
 // Volume da transmissão, na barra em cima da própria tela.
@@ -1762,11 +2056,9 @@ function setScreenVolume(id, volume, muted) {
   mute.classList.toggle("off", muted);
 }
 
-function refreshParticipant(id, hasVoice, hasScreenAudio) {
+function refreshParticipant(id, hasVoice) {
   const voice = document.querySelector(`[data-person="${id}"] .ctl-voice`);
   if (voice) voice.hidden = !hasVoice;
-  const tile = document.querySelector(`[data-tile="${id}"]`);
-  if (tile) tile.classList.toggle("has-screen-audio", hasScreenAudio);
 }
 
 // Guarda um stream recebido e revê a exibição da tela dessa pessoa.
@@ -1784,27 +2076,27 @@ function registerInboundStream(peerId, stream) {
 
 // Alguns navegadores bloqueiam vídeo com som que começa sozinho. Nesse caso toca sem som
 // e avisa como ligar. Se nem sem som ele deixa (iPhone economizando bateria), pede um toque.
-function playScreen(video, peerId) {
+function playScreen(video, id) {
   video.play().catch((err) => {
     if (err.name !== "NotAllowedError") return;
-    setScreenVolume(peerId, video.volume, true);
+    setScreenVolume(id, video.volume, true);
     video.play().then(
       () => toast("Seu navegador bloqueou o som. Toque no alto-falante da live para ligar."),
       (again) => {
-        const state = peers.get(peerId);
-        if (again.name !== "NotAllowedError" || !state) return;
-        state.needsTap = true;
+        const { peerId, live } = findLive(id);
+        if (again.name !== "NotAllowedError" || !live) return;
+        live.needsTap = true;
         updateTileMedia(peerId);
       });
   });
 }
 
-function playAfterTap(peerId) {
-  const { video } = tileMedia(peerId);
-  const state = peers.get(peerId);
-  if (!video || !state) return;
-  state.needsTap = false;
-  playScreen(video, peerId);
+function playAfterTap(id) {
+  const { video } = tileMedia(id);
+  const { peerId, live } = findLive(id);
+  if (!video || !live) return;
+  live.needsTap = false;
+  playScreen(video, id);
   updateTileMedia(peerId);
 }
 
@@ -1818,11 +2110,11 @@ const LIVE_STATES = {
   playing: {},
 };
 
-function liveState(state, video, hasStream) {
-  if (!state.live && !hasStream) return "none";
-  if (!state.joined) return "available";
-  if (state.needsTap) return "tap";
-  if (state.unreachable) return "failed";
+function liveState(state, live, video, hasStream) {
+  if (!live.on && !hasStream) return "none";
+  if (!live.joined) return "available";
+  if (live.needsTap) return "tap";
+  if (live.unreachable) return "failed";
   const hasImage = hasStream && video.readyState >= 2 && state.pc.connectionState !== "failed";
   return hasImage ? "playing" : "connecting";
 }
@@ -1835,49 +2127,50 @@ function failureText(state) {
   return `Sua rede não deixou conectar à live. Tente outra rede. (rotas: ${routes})`;
 }
 
-// Separa tela (stream com vídeo) de voz (stream só de áudio) e liga cada
-// uma no seu próprio elemento; os controles ficam na coluna de participantes.
+// Separa o que chega de uma pessoa: tela e câmera (streams com vídeo) vão cada uma para o
+// seu cartão, e a voz (stream só de áudio) toca no cartão da tela, que sempre existe.
 function updateTileMedia(peerId) {
   const state = peers.get(peerId);
-  if (!state) return;
-  const tile = document.querySelector(`[data-tile="${peerId}"]`);
-  if (!tile) return;
-
-  const video = tile.querySelector("video");
-  const audio = tile.querySelector("audio.voice-sink");
-  const empty = tile.querySelector(".tile-empty");
+  const tile = tileOf(peerId);
+  if (!state || !tile) return;
 
   // Não usa t.muted: depois de uma negociação simultânea, o Chrome pode deixar a
   // faixa marcada como muda mesmo recebendo som. Quem para de enviar sai do stream.
-  const live = (t) => t.readyState === "live";
-  let screenStream = null;
-  let voiceStream = null;
-  for (const s of state.streams.values()) {
-    if (s.getVideoTracks().some(live)) screenStream = s;
-    else if (s.getAudioTracks().some(live)) voiceStream = s;
-  }
-
-  if (!state.joined) screenStream = null; // some na hora, sem esperar a renegociação
-  const hasScreenVideo = !!screenStream;
-  const hasScreenAudio = !!screenStream && screenStream.getAudioTracks().some(live);
-  const hasVoice = !!voiceStream;
-
-  if (video.srcObject !== (screenStream || null)) {
-    video.srcObject = screenStream || null;
-    if (screenStream) playScreen(video, peerId);
-  }
+  const voiceStream = [...state.streams.values()].findLast((s) =>
+    !s.getVideoTracks().some(isLiveTrack) && s.getAudioTracks().some(isLiveTrack));
+  const audio = tile.querySelector("audio.voice-sink");
   if (audio && audio.srcObject !== (voiceStream || null)) audio.srcObject = voiceStream || null;
+  tile.classList.toggle("has-voice", !!voiceStream);
+  refreshParticipant(peerId, !!voiceStream);
+
+  LIVE_KINDS.forEach((kind) => updateLiveTile(peerId, state, kind));
+  updateWall();
+}
+
+function updateLiveTile(peerId, state, kind) {
+  const id = liveIdOf(peerId, kind);
+  const live = state.lives[kind];
+  if (kind === "camera" && live.on) addTile(peerId, state.name, false, "camera");
+  const tile = tileOf(id);
+  if (!tile) return updateLiveButton(peerId, state.name, kind, "none");
+
+  const video = tile.querySelector("video");
+  // ao sair, some na hora, sem esperar a renegociação
+  const stream = (live.joined && streamOf(state, kind)) || null;
+  if (video.srcObject !== stream) {
+    video.srcObject = stream;
+    if (stream) playScreen(video, id);
+  }
   applyOutputDevice(tile);
+  if (!stream) closeViewersOf(tile);
+  video.hidden = !stream;
 
-  if (!hasScreenVideo) closeViewersOf(tile);
-  video.hidden = !hasScreenVideo;
-
-  const status = liveState(state, video, hasScreenVideo);
+  const status = liveState(state, live, video, !!stream);
   const info = LIVE_STATES[status];
   tile.dataset.live = status;
-  empty.hidden = status === "playing";
-  tile.querySelector(".empty-text").textContent = 
-    status === "available" ? `${state.name} está ao vivo`
+  tile.querySelector(".tile-empty").hidden = status === "playing";
+  tile.querySelector(".empty-text").textContent =
+    status === "available" ? (kind === "camera" ? `Câmera de ${state.name}` : `${state.name} está ao vivo`)
     : status === "failed" ? failureText(state)
     : info.text || "";
   const action = tile.querySelector(".tile-action");
@@ -1885,42 +2178,46 @@ function updateTileMedia(peerId) {
   action.textContent = info.action || "";
   tile.classList.toggle("available", status === "available");
   tile.classList.toggle("showing", status !== "none" && status !== "available");
-
-  const liveBtn = document.querySelector(`[data-person="${peerId}"] .person-live`);
-  if (liveBtn) {
-    liveBtn.hidden = status === "none";
-    liveBtn.textContent = status === "available" ? "Assistir" : "Sair da live";
-    liveBtn.classList.toggle("join", status === "available");
-  }
   tile.classList.toggle("is-live", status === "playing");
-  updateWall();
-  tile.classList.toggle("has-voice", hasVoice);
+  tile.classList.toggle("has-screen-audio", !!stream?.getAudioTracks().some(isLiveTrack));
 
-  refreshParticipant(peerId, hasVoice, hasScreenAudio);
+  updateLiveButton(peerId, state.name, kind, status);
+  if (kind === "camera" && status === "none") removeTile(id);
 }
 
-function attachStream(id, stream, isSelf) {
-  const tile = document.querySelector(`[data-tile="${id}"]`);
+// Entrar e sair de cada live pela lista de pessoas.
+function updateLiveButton(peerId, name, kind, status) {
+  const btn = document.querySelector(`[data-person="${peerId}"] .${kind === "camera" ? "person-cam" : "person-live"}`);
+  if (!btn) return;
+  const available = status === "available";
+  btn.hidden = status === "none";
+  btn.classList.toggle("join", available);
+  if (kind === "camera") {
+    btn.title = `${available ? "Ver" : "Fechar"} a câmera de ${name}`;
+    btn.setAttribute("aria-label", btn.title);
+  } else {
+    btn.textContent = available ? "Assistir" : "Sair da live";
+  }
+}
+
+// Mostra no meu mural a tela ou a câmera que estou transmitindo.
+function showSelfLive(kind) {
+  if (!selfId) return; // sem conexão: aparece quando voltar para a sala
+  const id = liveIdOf(selfId, kind);
+  const stream = localStreamOf(kind);
+  if (kind === "camera") {
+    if (!stream) return removeTile(id);
+    addTile(selfId, selfName, true, "camera");
+  }
+  const tile = tileOf(id);
   if (!tile) return;
   const video = tile.querySelector("video");
-  const empty = tile.querySelector(".tile-empty");
-
-  if (stream) {
-    video.srcObject = stream;
-    video.hidden = false;
-    empty.hidden = true;
-  } else {
-    video.srcObject = null;
-    video.hidden = true;
-    empty.hidden = false;
-  }
-}
-
-function setSelfLive(live) {
-  const tile = document.querySelector(`[data-tile="${selfId}"]`);
-  if (!tile) return;
-  tile.classList.toggle("is-live", live);
-  tile.classList.toggle("showing", live);
+  video.srcObject = stream;
+  video.hidden = !stream;
+  tile.querySelector(".tile-empty").hidden = !!stream;
+  if (!stream) closeViewersOf(tile);
+  tile.classList.toggle("is-live", !!stream);
+  tile.classList.toggle("showing", !!stream);
   updateWall();
 }
 

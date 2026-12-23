@@ -317,9 +317,11 @@ input[type="password"]:focus { outline: none; box-shadow: 0 0 0 2px var(--teal);
   font-size: 13px;
   cursor: pointer;
 }
-.person-live:hover, .text-btn:hover { background: var(--border); }
-.person-live.join, .tile-action { background: var(--teal); color: #04211d; font-weight: 600; }
-.person-live.join:hover, .tile-action:hover { filter: brightness(1.08); background: var(--teal); }
+.person-cam { display: grid; place-items: center; width: 36px; height: 36px; padding: 0; background: var(--panel-2); border: 0; border-radius: 50%; color: var(--text); cursor: pointer; }
+.person-cam svg { width: 18px; height: 18px; }
+.person-live:hover, .person-cam:hover, .text-btn:hover { background: var(--border); }
+.person-cam.join, .person-live.join, .tile-action { background: var(--teal); color: #04211d; font-weight: 600; }
+.person-cam.join:hover, .person-live.join:hover, .tile-action:hover { filter: brightness(1.08); background: var(--teal); }
 
 /* ---------- chat ---------- */
 .chat-messages {
@@ -375,6 +377,9 @@ input[type="password"]:focus { outline: none; box-shadow: 0 0 0 2px var(--teal);
   object-fit: contain;
   background: #05070a;
 }
+
+/* a própria câmera aparece espelhada, como em um espelho; os outros a veem normal */
+.tile.self.camera video { transform: scaleX(-1); }
 
 /* cobre o vídeo enquanto não há imagem, para nunca sobrar uma tela preta sem explicação */
 .tile.showing .tile-empty,
