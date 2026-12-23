@@ -15,38 +15,37 @@
 <body>
   <!-- ENTRADA -->
   <section id="lobby" class="lobby">
-    <div class="lobby-grid" aria-hidden="true"></div>
     <div class="lobby-card">
-      <div class="brand">
-        <span class="live-dot"></span>
-        <span class="brand-name">Funny Share</span>
-      </div>
-      <h1 class="lobby-title">Um mural de telas<br />ao vivo, para o seu grupo.</h1>
-      <p class="lobby-sub">Todo mundo na mesma sala pode transmitir a própria tela. As imagens vão direto de um navegador ao outro.</p>
+      <div class="brand"><img src="icon-192.png" alt="" width="44" height="44" />FunnyShare</div>
+      <h1 id="lobby-title">Entre em uma sala</h1>
+      <p id="lobby-sub" class="lobby-sub">Assista e transmita telas ao vivo com o seu grupo.</p>
 
       <form id="join-form" class="join-form" autocomplete="off">
         <label class="field">
-          <span class="field-label">Seu nome</span>
-          <input id="name-input" type="text" placeholder="ex: Marina" maxlength="40" required />
+          <span>Seu nome</span>
+          <input id="name-input" type="text" maxlength="40" required />
         </label>
-        <label class="field">
-          <span class="field-label">Código da sala</span>
-          <div class="room-row">
-            <input id="room-input" type="text" placeholder="ex: reuniao-trabalho-10" maxlength="30" required />
-            <button type="button" id="dice-btn" class="dice-btn" title="Gerar código aleatório">⟳</button>
+        <div id="room-fields" class="room-fields">
+          <div class="field">
+            <label for="room-input">Código da sala</label>
+            <div class="input-row">
+              <input id="room-input" type="text" maxlength="30" required />
+              <button type="button" id="dice-btn" class="text-btn">Gerar código</button>
+            </div>
           </div>
-        </label>
-        <label class="field">
-          <span class="field-label">Senha da sala</span>
-          <div class="room-row">
-            <input id="password-input" type="password" placeholder="combine com o seu grupo" maxlength="64" autocomplete="off" required />
-            <button type="button" id="show-password" class="show-btn" aria-pressed="false">Mostrar</button>
+          <div class="field">
+            <label for="password-input">Senha da sala</label>
+            <div class="input-row">
+              <input id="password-input" type="password" maxlength="64" autocomplete="off" aria-describedby="password-hint" required />
+              <button type="button" id="show-password" class="text-btn" aria-pressed="false">Mostrar</button>
+            </div>
+            <span id="password-hint" class="hint">Se a sala ainda não existe, esta será a senha dela.</span>
           </div>
-        </label>
+        </div>
         <p id="join-error" class="join-error" role="alert" hidden></p>
         <button type="submit" class="enter-btn">Entrar na sala</button>
+        <button type="button" id="other-room" class="link-btn" hidden>Entrar em outra sala</button>
       </form>
-      <p class="hint">Quem abre a sala escolhe a senha. Para entrar depois, é preciso o mesmo código e a mesma senha.</p>
     </div>
   </section>
 

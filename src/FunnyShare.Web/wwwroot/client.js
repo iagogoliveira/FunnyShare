@@ -96,6 +96,33 @@ const queryParams = new URLSearchParams(location.search);
 const urlRoom = hashParams.get("room") || queryParams.get("room");
 if (urlRoom) $("room-input").value = urlRoom;
 
+// O convite traz a senha no fragmento (#), que o navegador não envia ao servidor. Ela sai da
+// barra de endereço na hora, para não aparecer quando alguém transmitir a própria tela.
+const invitePassword = hashParams.get("senha");
+if (urlRoom && invitePassword) {
+  $("password-input").value = invitePassword;
+  history.replaceState(null, "", `${location.pathname}#room=${encodeURIComponent(urlRoom)}`);
+  setInviteMode(true);
+}
+$("name-input").focus();
+// Colar um convite com o site já aberto só troca o fragmento, sem recarregar a página.
+window.addEventListener("hashchange", () => location.reload());
+
+// Quem chega por convite só precisa dizer o nome.
+function setInviteMode(on) {
+  $("room-fields").hidden = on;
+  $("other-room").hidden = !on;
+  $("lobby-title").textContent = on ? "Você recebeu um convite" : "Entre em uma sala";
+  $("lobby-sub").textContent = on
+    ? `Diga seu nome para entrar na sala "${urlRoom}".`
+    : "Assista e transmita telas ao vivo com o seu grupo.";
+}
+$("other-room").addEventListener("click", () => {
+  setInviteMode(false);
+  $("room-input").value = $("password-input").value = "";
+  $("room-input").focus();
+});
+
 // (5) Código de sala com alta entropia: 8 chars base32 (~40 bits), sem caracteres ambíguos.
 function randomCode(len = 8) {
   const alphabet = "23456789abcdefghjkmnpqrstuvwxyz";
@@ -143,10 +170,10 @@ function showJoinError(text) {
 $("leave-btn").addEventListener("click", () => location.reload());
 
 $("copy-btn").addEventListener("click", () => {
-  const url = `${location.origin}${location.pathname}#room=${encodeURIComponent(roomId)}`;
+  const url = `${location.origin}${location.pathname}#room=${encodeURIComponent(roomId)}&senha=${encodeURIComponent(roomPassword)}`;
   navigator.clipboard.writeText(url).then(
-    () => toast("Link copiado. Envie também a senha da sala."),
-    () => toast("Não consegui copiar. Copie o código: " + roomId)
+    () => toast("Link copiado. Quem abrir entra sem digitar a senha."),
+    () => toast("Não consegui copiar. Envie o código e a senha da sala.")
   );
 });
 
@@ -225,32 +252,89 @@ document.addEventListener("click", (e) => {
   if (!e.target.closest("#settings, #settings-btn")) setSettingsOpen(false);
 });
 
-// Com alguém ao vivo, mostra só as lives. Sem ninguém, mostra quem está na sala.
+// O mural tem três modos:
+// - em foco: a live em que cliquei fica grande e as outras, abertas ou não, vão para a lateral;
+// - escolhendo: há lives no ar, mas não entrei em nenhuma: um cartão grande para cada;
+// - parado: ninguém ao vivo, mostra quem está na sala.
+let focusedId = null; // a live que a pessoa escolheu ver grande
+let mainId = null; // a que está grande agora (outra assume se a escolhida fechar)
+
 function updateWall() {
-  const lives = wall.querySelectorAll(".tile.showing").length;
-  wall.classList.toggle("idle", lives === 0);
-  const left = !!wall.querySelector(".tile.live-left");
-  $("idle-title").textContent = left ? "Você saiu da live" : "Ninguém está transmitindo";
-  $("idle-text").textContent = left
-    ? "Ela continua no ar. Entre de novo quando quiser."
-    : canShare ? "Compartilhe sua tela para começar." : "Quando alguém transmitir, a live aparece aqui.";
-  if (lives) fitTiles(lives);
+  const tiles = [...wall.querySelectorAll(".tile")];
+  const showing = tiles.filter((t) => t.classList.contains("showing"));
+  const lives = tiles.filter((t) => t.matches(".showing, .available"));
+  const open = (id) => showing.find((t) => t.dataset.tile === id);
+  const main = open(focusedId) || open(mainId) || showing.find((t) => t.dataset.tile !== selfId) || showing[0];
+  mainId = main?.dataset.tile ?? null;
+
+  for (const tile of tiles) {
+    tile.classList.toggle("main", tile === main);
+    tile.classList.toggle("aside", !!main && tile !== main && lives.includes(tile));
+  }
+  wall.classList.toggle("focus", !!main);
+  wall.classList.toggle("choosing", !main && lives.length > 0);
+  wall.classList.toggle("idle", !lives.length);
+  if (main) fitFocus(lives.length - 1);
+  else if (lives.length) fitTiles(lives.length);
+}
+
+function focusLive(id) {
+  focusedId = id;
+  updateWall();
+}
+
+// Entrar em uma live por clique também a coloca em foco.
+function openLive(id) {
+  focusLive(id);
+  setWatching(id, true);
+}
+
+function wallSpace() {
+  const style = getComputedStyle(wall);
+  return {
+    gap: parseFloat(style.columnGap) || 0,
+    width: wall.clientWidth - 2 * parseFloat(style.paddingLeft),
+    height: wall.clientHeight - 2 * parseFloat(style.paddingTop),
+  };
+}
+
+// Tamanho da live em foco e das laterais. A pilha lateral nunca passa da altura da principal.
+// Em área mais alta do que larga (celular em pé), as outras ficam embaixo, em duas colunas.
+const RATIO = 16 / 9;
+function fitFocus(others) {
+  const { gap, width, height } = wallSpace();
+  if (width <= 0 || height <= 0) return; // a sala ainda não está na tela
+  const stacked = others > 0 && width < height;
+  let aside = 0;
+  let main = Math.min(width, height * RATIO);
+  if (stacked) {
+    aside = (width - gap) / 2;
+  } else if (others) {
+    const gaps = (others - 1) * gap;
+    aside = Math.max(140, Math.min(
+      width * 0.26,
+      (width - gap - gaps * RATIO) / (others + 1), // pilha com a altura exata da principal
+      ((height - gaps) / others) * RATIO
+    ));
+    main = Math.min(width - gap - aside, height * RATIO);
+  }
+  wall.classList.toggle("stacked", stacked);
+  wall.style.setProperty("--main-width", `${Math.floor(main)}px`);
+  wall.style.setProperty("--aside-width", `${Math.floor(aside)}px`);
+  wall.style.setProperty("--aside-count", Math.max(others, 1));
 }
 
 // Deixa as telas no maior tamanho em que todas cabem sem rolagem. No celular elas
 // ficam uma embaixo da outra, cada uma cabendo inteira na área visível.
 function fitTiles(count) {
-  const style = getComputedStyle(wall);
-  const gap = parseFloat(style.columnGap) || 0;
-  const width = wall.clientWidth - 2 * parseFloat(style.paddingLeft);
-  const height = wall.clientHeight - 2 * parseFloat(style.paddingTop);
+  const { gap, width, height } = wallSpace();
   if (width <= 0 || height <= 0) return; // a sala ainda não está na tela
   const visible = isPhone.matches ? 1 : count;
   let best = 0;
   for (let cols = 1; cols <= visible; cols++) {
     const rows = Math.ceil(visible / cols);
     const byWidth = (width - gap * (cols - 1)) / cols;
-    const byHeight = ((height - gap * (rows - 1)) / rows) * (16 / 9);
+    const byHeight = ((height - gap * (rows - 1)) / rows) * RATIO;
     best = Math.max(best, Math.min(byWidth, byHeight));
   }
   wall.style.setProperty("--tile-width", `${Math.floor(Math.max(best, 240))}px`);
@@ -432,6 +516,7 @@ function onJoinFailed(reason) {
     toast(text);
     return;
   }
+  setInviteMode(false); // mostra os campos, para dar para corrigir
   showJoinError(text);
   $("password-input").select();
 }
@@ -522,10 +607,10 @@ function ensurePeer(peerId, name, { waitForOffer = false, watch = {} } = {}) {
     unreachable: false, // desistiu de conectar sozinho; a pessoa pode tentar de novo
     needsTap: false, // o navegador só toca o vídeo depois de um toque
     localTypes: new Set(), // tipos de rota encontrados, para diagnóstico
-    watching: true, // esta pessoa assiste à minha live
+    watching: false, // esta pessoa assiste à minha live
     live: false, // esta pessoa está transmitindo
     viewers: [], // quem assiste à live dela
-    leftLive: false, // eu saí da live dela
+    joined: false, // eu entrei na live dela (só por clique)
     ...watch,
   };
   peers.set(peerId, state);
@@ -709,8 +794,8 @@ function recreatePeer(peerId, waitForOffer) {
   if (!old) return;
   old.pc.close();
   peers.delete(peerId);
-  const { watching, live, viewers, leftLive } = old;
-  const state = ensurePeer(peerId, old.name, { waitForOffer, watch: { watching, live, viewers, leftLive } });
+  const { watching, live, viewers, joined } = old;
+  const state = ensurePeer(peerId, old.name, { waitForOffer, watch: { watching, live, viewers, joined } });
   state.restarts = old.restarts + 1;
   updateTileMedia(peerId);
 }
@@ -724,7 +809,7 @@ const CONNECTING_LIMIT = { wait: 15000, restarts: 1 };
 setInterval(async () => {
   for (const [peerId, state] of [...peers]) {
     const receiver = state.pc.getReceivers().find((r) => r.track.kind === "video" && isScreenLive(state, r.track));
-    if (state.leftLive || state.needsTap || (!receiver && !state.live)) { state.blankSince = 0; continue; }
+    if (!state.joined || state.needsTap || (!receiver && !state.live)) { state.blankSince = 0; continue; }
     const network = state.pc.connectionState;
     if (receiver && network !== "failed") {
       const report = await receiver.getStats();
@@ -818,6 +903,7 @@ async function onNegotiation(msg) {
 function removePeer(peerId) {
   const state = peers.get(peerId);
   if (state) {
+    if (state.joined) resumeLives.set(state.name, { until: Date.now() + RESUME_MS, id: peerId });
     state.pc.close();
     peers.delete(peerId);
     rebalanceUpload();
@@ -831,6 +917,11 @@ function removePeer(peerId) {
 }
 
 // --- entrar e sair de cada live ---
+// Ninguém entra em uma live sem clicar. A exceção é voltar para a que já estava assistindo
+// quando a conexão de um dos dois cai e retorna logo em seguida.
+const RESUME_MS = 60_000;
+const resumeLives = new Map(); // nome -> { até quando vale voltar sozinho, id antigo }
+
 // Quem transmite é a fonte da verdade: guarda quem está assistindo e conta para a sala.
 function announceLive(targets = [...peers.keys()]) {
   const viewers = [...peers].filter(([, p]) => p.watching).map(([id, p]) => ({ id, name: p.name }));
@@ -844,10 +935,14 @@ function onLiveInfo(peerId, info) {
   if (!state || !info) return;
   state.live = !!info.on;
   state.viewers = Array.isArray(info.viewers) ? info.viewers : [];
-  // a próxima live desta pessoa volta a abrir sozinha
-  if (!state.live && state.leftLive) {
-    state.leftLive = false;
-    signal(peerId, { type: "watch", description: { on: true } });
+  if (!state.live) state.joined = state.needsTap = state.unreachable = false; // a próxima live pede outro clique
+  const resume = resumeLives.get(state.name);
+  if (state.live && resume) {
+    resumeLives.delete(state.name);
+    if (resume.until > Date.now()) {
+      if (focusedId === resume.id) focusedId = peerId; // volta para o lugar em que estava
+      setWatching(peerId, true);
+    }
   }
   renderViewers(peerId, state.viewers);
   updateTileMedia(peerId);
@@ -870,8 +965,10 @@ function onWatchChange(peerId, info) {
 
 function setWatching(peerId, on) {
   const state = peers.get(peerId);
-  if (!state || !state.live || state.leftLive === !on) return;
-  state.leftLive = !on;
+  if (!state || !state.live || state.joined === on) return;
+  state.joined = on;
+  state.needsTap = state.unreachable = false;
+  state.blankSince = state.restarts = 0;
   signal(peerId, { type: "watch", description: { on } });
   updateTileMedia(peerId);
 }
@@ -1151,7 +1248,10 @@ function stopSharing() {
   screenSource = null;
   if (!localStream) return;
 
-  for (const state of peers.values()) removeScreenTracksFromPeer(state);
+  for (const state of peers.values()) {
+    removeScreenTracksFromPeer(state);
+    state.watching = false;
+  }
 
   localStream.getTracks().forEach((t) => t.stop());
   localStream = null;
@@ -1178,6 +1278,9 @@ function enterStage() {
     '<p class="chat-empty">Nenhuma mensagem ainda.</p>';
 
   refreshDevices();
+  $("idle-text").textContent = canShare
+    ? "Compartilhe sua tela para começar."
+    : "Quando alguém transmitir, a live aparece aqui.";
 
   showPanel(savedPanel(), { remember: false });
 }
@@ -1278,6 +1381,7 @@ function addTile(id, name, isSelf) {
         </div>`}
       </div>
       <div class="pb-right">
+        <button class="pb-btn focus-btn" title="Ver em destaque" aria-label="Ver em destaque">${ICONS.focus}</button>
         ${isSelf ? "" : `<button class="pb-btn leave-live" title="Sair desta live">${ICONS.leave}</button>`}
         <button class="pb-btn stats-btn" title="Estatísticas da transmissão">${ICONS.stats}</button>
         <button class="pb-btn pip-btn" title="Janela flutuante">${ICONS.pip}</button>
@@ -1313,6 +1417,13 @@ function addTile(id, name, isSelf) {
     video.addEventListener("dblclick", () => toggleFullscreen(tile, video));
     if (!isSelf) wireScreenAudio(tile, id);
   }
+  // o cartão inteiro serve de botão: entra na live fechada ou traz a da lateral para o foco
+  tile.addEventListener("click", (e) => {
+    if (e.target.closest("button, input")) return;
+    if (tile.classList.contains("available")) openLive(id);
+    else if (tile.classList.contains("aside")) focusLive(id);
+  });
+  tile.querySelector(".focus-btn").addEventListener("click", () => focusLive(id));
   if (!isSelf) {
     tile.querySelector(".leave-live").addEventListener("click", (e) => {
       e.stopPropagation();
@@ -1342,6 +1453,7 @@ const ICONS = {
   pip: svg("M19 11h-8v6h8v-6zm4 8V5a2 2 0 0 0-2-2H3a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h18a2 2 0 0 0 2-2zm-2 .02H3V4.97h18v14.05z"),
   fullscreen: svg("M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"),
   tab: svg("M21 3H3a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h18a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zm0 16H3V8h18v11z"),
+  focus: svg("M3 5v14h18V5H3zm16 12H5V7h14v10zM7 9h7v5H7z"),
   tabExit: svg("M21 3H3a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h18a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zm0 16H3V5h18v14zM5 15h6v2H5v-2zm0-3h6v2H5v-2z"),
   leave: svg("M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5-5-5zM4 5h8V3H4a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z"),
   stats: svg("M11 7h2v2h-2V7zm0 4h2v6h-2v-6zm1-9a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16z"),
@@ -1587,7 +1699,8 @@ function wireParticipant(row, id) {
     setVoiceIcon(audio.muted);
   });
 
-  row.querySelector(".person-live").addEventListener("click", () => setWatching(id, peers.get(id)?.leftLive));
+  row.querySelector(".person-live").addEventListener("click", () =>
+    peers.get(id)?.joined ? setWatching(id, false) : openLive(id));
 }
 
 // Volume da transmissão, na barra em cima da própria tela.
@@ -1668,7 +1781,7 @@ function playAfterTap(peerId) {
 // O que a tela de cada pessoa mostra enquanto não há imagem.
 const LIVE_STATES = {
   none: {},
-  left: { text: "Você saiu desta live", action: "Assistir", act: (id) => setWatching(id, true) },
+  available: { action: "Assistir", act: (id) => openLive(id) },
   connecting: { text: "Conectando à live…" },
   tap: { text: "Seu navegador pediu um toque para começar", action: "Assistir", act: playAfterTap },
   failed: { action: "Tentar de novo", act: retryLive },
@@ -1677,7 +1790,7 @@ const LIVE_STATES = {
 
 function liveState(state, video, hasStream) {
   if (!state.live && !hasStream) return "none";
-  if (state.leftLive) return "left";
+  if (!state.joined) return "available";
   if (state.needsTap) return "tap";
   if (state.unreachable) return "failed";
   const hasImage = hasStream && video.readyState >= 2 && state.pc.connectionState !== "failed";
@@ -1714,7 +1827,7 @@ function updateTileMedia(peerId) {
     else if (s.getAudioTracks().some(live)) voiceStream = s;
   }
 
-  if (state.leftLive) screenStream = null; // some na hora, sem esperar a renegociação
+  if (!state.joined) screenStream = null; // some na hora, sem esperar a renegociação
   const hasScreenVideo = !!screenStream;
   const hasScreenAudio = !!screenStream && screenStream.getAudioTracks().some(live);
   const hasVoice = !!voiceStream;
@@ -1733,18 +1846,21 @@ function updateTileMedia(peerId) {
   const info = LIVE_STATES[status];
   tile.dataset.live = status;
   empty.hidden = status === "playing";
-  tile.querySelector(".empty-text").textContent = status === "failed" ? failureText(state) : info.text || "";
+  tile.querySelector(".empty-text").textContent = 
+    status === "available" ? `${state.name} está ao vivo`
+    : status === "failed" ? failureText(state)
+    : info.text || "";
   const action = tile.querySelector(".tile-action");
   action.hidden = !info.action;
   action.textContent = info.action || "";
-  tile.classList.toggle("live-left", status === "left");
-  tile.classList.toggle("showing", status !== "none" && status !== "left");
+  tile.classList.toggle("available", status === "available");
+  tile.classList.toggle("showing", status !== "none" && status !== "available");
 
   const liveBtn = document.querySelector(`[data-person="${peerId}"] .person-live`);
   if (liveBtn) {
     liveBtn.hidden = status === "none";
-    liveBtn.textContent = status === "left" ? "Assistir" : "Sair da live";
-    liveBtn.classList.toggle("join", status === "left");
+    liveBtn.textContent = status === "available" ? "Assistir" : "Sair da live";
+    liveBtn.classList.toggle("join", status === "available");
   }
   tile.classList.toggle("is-live", status === "playing");
   updateWall();
