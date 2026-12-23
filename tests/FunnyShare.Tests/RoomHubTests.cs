@@ -62,6 +62,8 @@ public class RoomHubTests
     [InlineData("answer")]
     [InlineData("ice-candidate")]
     [InlineData("restart")]
+    [InlineData("live")]
+    [InlineData("watch")]
     public async Task Signal_chega_so_no_destinatario(string type)
     {
         var ana = Connect("ana");
